@@ -29,6 +29,7 @@ const float Control_HipZeroOffsetRad[4] = HW_HIP_ZERO_OFFSET_RAD_INIT;
 
 static bool control_torque_valid;
 static TickType_t control_torque_tick;
+static SupportForceHistory_t support_history;
 
 Control_SupportForce_Typedef Control_SupportForce;
 
@@ -124,10 +125,6 @@ bool Control_ReadLatestTorque(float torque[ACTION_DIM])
     taskEXIT_CRITICAL();
     return valid;
 }
-
-
-
-static SupportForceHistory_t support_history;
 
 static float Support_WrapPi(float angle)
 {
@@ -408,6 +405,7 @@ static void Control_SupportForce_Update(void)
         const float compensation = leg_ok ? Support_GasSpringCompensation(leg) : NAN;
 
         out.leg_length[side] = length;
+        out.leg_downward[side] = leg_ok ? (length * sinf(leg->Psi)) : 0.0f;
         out.leg_length_rate[side] = length_rate;
         out.swing_angle[side] = angle;
         out.swing_rate[side] = rate;
@@ -514,6 +512,41 @@ bool Control_ReadRecoveryFeedback(float wheel_force[2], float *base_height_m)
         const float h_right = snap.leg_length[1] * cosf(snap.swing_angle[1]);
         const float est = 0.5f * (h_left + h_right) - 0.030f;
         *base_height_m = (valid && isfinite(est)) ? est : 0.0f;
+    }
+    return valid;
+}
+
+bool Control_ReadJumpFeedback(Control_JumpFeedback_t *feedback)
+{
+    Control_SupportForce_Typedef snap;
+    taskENTER_CRITICAL();
+    snap = Control_SupportForce;
+    taskEXIT_CRITICAL();
+
+    const bool valid = (snap.valid[0] != 0U) && (snap.valid[1] != 0U);
+    if (feedback != NULL)
+    {
+        if (valid)
+        {
+            const float c0 = cosf(snap.swing_angle[0]);
+            const float c1 = cosf(snap.swing_angle[1]);
+            const float est_h = 0.5f * (snap.leg_length[0] * c0 + snap.leg_length[1] * c1) - 0.030f;
+            const float est_vz = 0.5f * (snap.leg_length_rate[0] * c0 + snap.leg_length_rate[1] * c1);
+
+            feedback->wheel_force[0] = snap.normal_force[0];
+            feedback->wheel_force[1] = snap.normal_force[1];
+            feedback->leg_length[0] = snap.leg_length[0];
+            feedback->leg_length[1] = snap.leg_length[1];
+            feedback->leg_downward[0] = snap.leg_downward[0];
+            feedback->leg_downward[1] = snap.leg_downward[1];
+            feedback->base_height_m = isfinite(est_h) ? est_h : 0.0f;
+            feedback->leg_vz_mps = isfinite(est_vz) ? est_vz : 0.0f;
+            feedback->body_accel_z = isfinite(snap.body_accel_z) ? snap.body_accel_z : 0.0f;
+        }
+        else
+        {
+            memset(feedback, 0, sizeof(*feedback));
+        }
     }
     return valid;
 }

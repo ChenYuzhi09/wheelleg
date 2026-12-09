@@ -35,7 +35,7 @@ extern const float Control_HipZeroOffsetRad[4];
  *   - 关节映射（MuJoCo +Y -> Virtual_Leg +x 前 / +y 下）：
  *       alpha1 (B 小腿 / 前髋) = q_front + 2.4110 rad
  *       alpha2 (A 大腿 / 后髋) = q_rear  + 3.5880 rad
- *   - 气弹簧采用 real2sim 标定的仿射推力模型 F(s) = 389.94 + 6164.5 * max(0, s_ext - s)；
+ *   - 气弹簧采用实车 13.60 kg 标定的仿射推力模型 F(s) = 445.0 + 2850.0 * max(0, s_ext - s)；
  *     若需退回 CHASSMIS 恒推力 450 N 模型，将 PRELOAD 改为 450.0f、K 改为 0.0f 即可。 */
 #define SUPPORT_GRAVITY_M_S2 9.80665f
 #define SUPPORT_LINK_ACTIVE_M 0.215f
@@ -47,8 +47,8 @@ extern const float Control_HipZeroOffsetRad[4];
 #define SUPPORT_DIFF_MIN_MS 2U  /* 匹配 Comm_Task 500 Hz DM8009 反馈节拍 */
 #define SUPPORT_DIFF_MAX_MS 10U /* 超过 10 ms 重建差分历史 */
 
-#define SUPPORT_GAS_SPRING_PRELOAD_N 389.94f
-#define SUPPORT_GAS_SPRING_K_N_M 6164.5f
+#define SUPPORT_GAS_SPRING_PRELOAD_N 445.0f
+#define SUPPORT_GAS_SPRING_K_N_M 2850.0f
 #define SUPPORT_GAS_SPRING_EXT_LEN_M 0.22371f
 #define SUPPORT_GAS_SPRING_S2_M 0.0500f
 #define SUPPORT_GAS_SPRING_S3_M 0.2038f
@@ -87,6 +87,7 @@ typedef struct
 {
   float normal_force[2];    /* 轮端竖直法向支持力估计 [N]，向上为正（可直接传给 recovery_tail） */
   float leg_length[2];      /* 五连杆正运动学解算的虚拟腿长 L0 [m] */
+  float leg_downward[2];    /* 机体系下虚拟腿竖直向下分量 L0*sin(Psi) [m]（跳跃全伸展判定用） */
   float leg_length_rate[2]; /* 滤波后虚拟腿伸缩速度 L0_dot [m/s]，伸长为正 */
   float swing_angle[2];     /* 相对世界竖直方向的虚拟腿摆角 [rad] */
   float swing_rate[2];      /* 相对世界竖直方向的虚拟腿摆角速度 [rad/s] */
@@ -100,6 +101,17 @@ typedef struct
   uint8_t airborne[2];      /* 离地标志：valid==1 且 normal_force < 阈值时为 1，否则为 0 */
 } Control_SupportForce_Typedef;
 
+/* 跳跃状态机所需的原子反馈快照（由 Control_Task 500 Hz 估计并提供给 Policy_Task）。 */
+typedef struct
+{
+  float wheel_force[2];  /* 双轮法向支持力估计 [N]，向上为正 */
+  float leg_length[2];   /* 双腿虚拟腿长 L0 [m] */
+  float leg_downward[2]; /* 双腿机体系竖直向下分量 [m] */
+  float base_height_m;   /* 虚拟腿几何估计的 base_link 高度 / 支撑跨距 [m] */
+  float leg_vz_mps;      /* 虚拟腿伸缩速度投影估计的竖直速度 [m/s] */
+  float body_accel_z;    /* 机体世界系竖直加速度（已扣重力，向上为正） [m/s^2] */
+} Control_JumpFeedback_t;
+
 extern Control_SupportForce_Typedef Control_SupportForce;
 
 bool Control_ReadJointFeedback(float position[ACTION_DIM], float velocity[ACTION_DIM]);
@@ -108,5 +120,7 @@ bool Control_ReadLatestTorque(float torque[ACTION_DIM]);
 bool Control_ReadSupportForce(float wheel_force[2], uint8_t airborne[2]);
 /* 原子读取恢复模式所需的双轮法向支持力 [N] 与估计机体质心高度 [m]；双侧均有效时返回 true。 */
 bool Control_ReadRecoveryFeedback(float wheel_force[2], float *base_height_m);
+/* 原子读取跳跃状态机所需的支持力、虚拟腿几何与竖直加速度；双侧均有效时返回 true。 */
+bool Control_ReadJumpFeedback(Control_JumpFeedback_t *feedback);
 
 #endif // CONTROL_TASK_H

@@ -163,8 +163,8 @@
  *   - 理想水平值应为 [0.0, 0.0, -1.0]；
  *   - 若水平时 body_gravity[0] > 0（偏低头，如 +0.087 对应 +5°），增大 POLICY_IMU_PITCH_OFFSET_DEG；
  *   - 若水平时 body_gravity[1] > 0（偏左倾），减小 POLICY_IMU_ROLL_OFFSET_DEG（负值）。 */
-#define POLICY_IMU_PITCH_OFFSET_DEG 3.5f
-#define POLICY_IMU_ROLL_OFFSET_DEG -2.8f
+#define POLICY_IMU_PITCH_OFFSET_DEG 5.5f
+#define POLICY_IMU_ROLL_OFFSET_DEG -1.4f
 
 /* Hardware-to-MuJoCo (+Y left axis, URDF q=0 zero) sign and offset mapping
  * in policy joint order: [0]=L_f, [1]=L_r, [2]=R_r, [3]=R_f, [4]=L_w, [5]=R_w.
@@ -184,8 +184,11 @@
 #define HW_HIP_ZERO_OFFSET_RAD_INIT {-0.050f, -0.050f, 0.0f, 0.0f}
 
 /* DM8009 电机端 MIT 模式本地阻尼系数（范围 [0, 5] N*m*s/rad，零 CAN 延迟）。
- * 在电机驱动器内部直接施加 -KD * dq 阻尼，抑制伸腿/变高度时的 14~15 Hz 横滚抖动。 */
+ *   - 平时站立/行走/小陀螺/恢复使用 HIP_MIT_LOCAL_KD（1.0），抑制伸腿/变高度时的 14~15 Hz 横滚抖动；
+ *   - 跳跃执行期间（CROUCH/THRUST/FLIGHT/LAND）切为 HIP_MIT_JUMP_LOCAL_KD（0.0），
+ *     恢复策略训练时的精确总阻尼 KD = 1.0，避免高速起跳/空中收腿（6~12 rad/s）时被双重阻尼额外吃掉 6~12 N*m/电机。 */
 #define HIP_MIT_LOCAL_KD 1.0f
+#define HIP_MIT_JUMP_LOCAL_KD 0.3f
 
 /* DT7 stick deadzone and Normal-mode command limits (matched to training). */
 #define RC_STICK_DEADZONE 15
@@ -196,10 +199,11 @@
  * 设正值为逆时针（+Z FLU），如需顺时针旋转将 POLICY_GYRO_YAW_RATE_RAD_S 改为负值（如 -5.0f）。 */
 #define POLICY_GYRO_MAX_SPEED_MPS 0.75f
 #define POLICY_GYRO_YAW_RATE_RAD_S 5.0f
-#define POLICY_HEIGHT_MIN_M 0.20f     /* Matches BaseTaskCfg.height_range min */
-#define POLICY_HEIGHT_MAX_M 0.35f     /* Matches BaseTaskCfg.height_range max */
-#define POLICY_HEIGHT_DEFAULT_M 0.26f /* Matches robot_v2 profile.json rest_height */
-#define POLICY_HEIGHT_STEP_M 0.005f   /* Max height delta per 20 ms tick (0.25 m/s) */
+#define POLICY_GYRO_VIRTUAL_YAW_RATE_RAD_S PI /* 小陀螺虚拟视角（ch0）最大转向角速度 [rad/s] */
+#define POLICY_HEIGHT_MIN_M 0.20f             /* Matches BaseTaskCfg.height_range min */
+#define POLICY_HEIGHT_MAX_M 0.35f             /* Matches BaseTaskCfg.height_range max */
+#define POLICY_HEIGHT_DEFAULT_M 0.26f         /* Matches robot_v2 profile.json rest_height */
+#define POLICY_HEIGHT_STEP_M 0.005f           /* Max height delta per 20 ms tick (0.25 m/s) */
 
 /* 自动跌倒检测与恢复自动交接阈值（在 Normal 模式武装态自动运行，无需手动切模式）：
  *   - 倾角超过 POLICY_FALL_DETECT_TILT_DEG（45°）并持续 POLICY_FALL_CONFIRM_S（0.16 s），
@@ -212,6 +216,47 @@
 #define POLICY_RECOVER_CROUCH_TILT_DEG 35.0f
 #define POLICY_RECOVER_CROUCH_SPEED_MPS 0.20f
 #define POLICY_RECOVER_CROUCH_CONFIRM_S 2.0f
+
+/* 跳跃模式（Chassis_Jump）参数，严格对齐 rb_v6_student (policy_student.json) 训练契约：
+ *   - 空闲行走阶段以固定起跳高度 0.25 m 运行 normal_tail；
+ *   - 拨动遥控器拨轮 ch[4]（|Policy_NormalizeStick(ch4)| >= 0.50 上升沿）触发单次跳跃，
+ *     释放回 < 0.20 后重新武装，防止长按连续起跳；
+ *   - 离地与着陆融合轮端支持力估计（20 N）与 IMU 竖直加速度（自由落体约 -9.8 m/s^2），
+ *     屏蔽空中收腿及机械限位撞击产生的瞬态支持力尖峰。 */
+#define POLICY_JUMP_STAND_HEIGHT_M 0.25f
+#define POLICY_JUMP_CROUCH_HEIGHT_M 0.18f /* 实车气弹簧偏硬，略压低蹲高目标使起跳前腿长收至 ~0.16~0.18 m */
+#define POLICY_JUMP_EXTENSION_HEIGHT_M 0.38f
+#define POLICY_JUMP_CROUCH_S 0.40f      /* 下蹲斜坡时长 [s]（留足气弹簧压缩时间） */
+#define POLICY_JUMP_CROUCH_HOLD_S 0.08f /* 蹲底保持时长 [s]，避免腿仍在下压时提前触发 THRUST */
+#define POLICY_JUMP_CROUCH_TOTAL_S (POLICY_JUMP_CROUCH_S + POLICY_JUMP_CROUCH_HOLD_S)
+#define POLICY_JUMP_THRUST_TIMEOUT_S 1.0f
+#define POLICY_JUMP_FLIGHT_TIMEOUT_S 1.0f
+#define POLICY_JUMP_LANDING_TIMEOUT_S 1.5f
+#define POLICY_JUMP_AIRBORNE_CONFIRM_S 0.04f
+#define POLICY_JUMP_COOLDOWN_S 0.50f
+#define POLICY_JUMP_TRIGGER_THRESHOLD 0.50f
+#define POLICY_JUMP_TRIGGER_RELEASE 0.20f
+#define POLICY_JUMP_TRIGGER_MAX_TILT_DEG 20.0f
+#define POLICY_JUMP_STABLE_TILT_DEG 18.0f
+#define POLICY_JUMP_CONTACT_FORCE_N 20.0f         /* 与 SUPPORT_CONTACT_THRESHOLD_N 对齐 */
+#define POLICY_JUMP_AIRBORNE_AZ_MAX_M_S2 (-4.0f)  /* 离地确认需同时满足竖直加速度落入自由落体区 */
+#define POLICY_JUMP_TOUCHDOWN_AZ_MIN_M_S2 (-3.0f) /* 着陆冲击使竖直加速度跳出自由落体区 */
+#define POLICY_JUMP_TOUCHDOWN_FORCE_OVERRIDE_N 80.0f
+#define POLICY_JUMP_EXT_LEG_LEN_M 0.320f    /* 略提前于 0.377 m 触发收腿，防止 50 Hz 采样下撞击 0.418 m 机械限位 */
+#define POLICY_JUMP_EXT_MIN_DEPTH_M 0.3175f /* sqrt(0.360^2 - 0.04^2) */
+#define POLICY_JUMP_RETRACTION_DIST_M 0.22f /* retraction_distance(0.12) + margin(0.10) */
+#define POLICY_JUMP_RETRACTION_S 0.10f
+#define POLICY_JUMP_RETRACTION_CMD_HEIGHT_M 0.15f /* 略压低空中收腿目标以克服实车气弹簧峰值，提高收腿离地间隙 */
+#define POLICY_JUMP_LANDING_REACH_S 0.32f         /* 延后预伸腿启动窗口，保证最高点充分收腿后再伸腿迎地 */
+#define POLICY_JUMP_MIN_FLIGHT_REF_S 0.12f
+#define POLICY_JUMP_CMD_LEAD_S 0.08f
+#define POLICY_JUMP_LANDING_TUCK_HOLD_S 0.18f
+#define POLICY_JUMP_SETTLE_S 0.35f
+#define POLICY_JUMP_TOUCH_HEIGHT_MIN_M 0.21f /* 防止带倾角落地时 root_at_touch 塌缩到 0.16 m 砸底 */
+#define POLICY_JUMP_LANDING_CUSHION_M 0.23f
+#define POLICY_JUMP_MOVING_CUSHION_M 0.25f
+#define POLICY_JUMP_MOVING_CUSHION_MIN_V_MPS 0.80f
+#define POLICY_JUMP_GRAVITY_M_S2 9.81f
 
 /* Common function definitions ------------------------------------------*/
 /**

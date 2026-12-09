@@ -15,6 +15,7 @@
 #include "cmsis_os.h"
 #include "Comm_Task.h"
 #include "Control_Task.h"
+#include "Policy_Task.h"
 #include "remote_control.h"
 #include "Task_Config.h"
 #include "fdcan.h"
@@ -31,6 +32,100 @@ int16_t Control_C620Current[2];
  * 以便在禁用时干净地重置推理状态。 */
 static volatile bool comm_policy_armed;
 static volatile Chassis_Mode_e comm_active_mode = Chassis_Off;
+static Chassis_Mode_e Comm_ReadRequestedMode(bool *online);
+static void Comm_SendWheelCurrent(int16_t left, int16_t right);
+static bool Comm_SetHipEnable(bool enable);
+static void CAN_Send_Msg(const float torque[ACTION_DIM], float hip_kd);
+
+void Comm_Task(void const *argument)
+{
+  (void)argument;
+  static const float zero_torque[ACTION_DIM] = {0};
+  Comm_MotorState motor_state = COMM_MOTORS_OFF;
+  TickType_t hips_started = 0;
+  TickType_t last_wake = xTaskGetTickCount();
+  bool rearm_required = false;
+
+  comm_policy_armed = false;
+  comm_active_mode = Chassis_Off;
+  Comm_Info.Chassis_Mode = Chassis_Off;
+  Comm_Info.Last_Chassis_Mode = Chassis_Off;
+
+  for (;;)
+  {
+    float torque[ACTION_DIM];
+    bool online = false;
+    const Chassis_Mode_e requested_mode = Comm_ReadRequestedMode(&online);
+    const bool drive_requested = requested_mode != Chassis_Off;
+    const bool torque_valid = drive_requested && Control_ReadLatestTorque(torque);
+    const bool waiting_for_feedback = motor_state == COMM_MOTORS_STARTING && xTaskGetTickCount() - hips_started < pdMS_TO_TICKS(MOTOR_START_TIMEOUT_MS);
+
+    /* Clear fault/disconnect re-arm latch only after RC is online and switch returns to OFF. */
+    if (online && !drive_requested)
+    {
+      rearm_required = false;
+    }
+
+    if (motor_state == COMM_MOTORS_OFF)
+    {
+      comm_policy_armed = false;
+      comm_active_mode = Chassis_Off;
+      Comm_SendWheelCurrent(0, 0);
+      if (drive_requested && !rearm_required)
+      {
+        if (Comm_SetHipEnable(true))
+        {
+          motor_state = COMM_MOTORS_STARTING;
+          comm_active_mode = requested_mode;
+          comm_policy_armed = true;
+          hips_started = xTaskGetTickCount();
+        }
+        else
+        {
+          Comm_SetHipEnable(false);
+          rearm_required = true;
+        }
+        last_wake = xTaskGetTickCount();
+      }
+    }
+    else if (torque_valid)
+    {
+      /* Staying in COMM_MOTORS_ACTIVE lets you switch between active modes
+       * (e.g., Chassis_Follow <-> Chassis_Recover <-> Chassis_Spin <-> Chassis_Jump)
+       * seamlessly without re-sending Motor_Enable or interrupting CAN torque frames. */
+      motor_state = COMM_MOTORS_ACTIVE;
+      comm_active_mode = requested_mode;
+      comm_policy_armed = true;
+      const float hip_kd = Policy_IsJumpActive() ? HIP_MIT_JUMP_LOCAL_KD : HIP_MIT_LOCAL_KD;
+      CAN_Send_Msg(torque, hip_kd);
+    }
+    else if (drive_requested && waiting_for_feedback)
+    {
+      /* Send zero-torque frames while waiting for DM8009 feedback + first policy tick
+       * so command-driven DM8009 telemetry populates Control_ReadJointFeedback(). */
+      comm_active_mode = requested_mode;
+      CAN_Send_Msg(zero_torque, 0.0f);
+    }
+    else
+    {
+      /* Safe shutdown on switch-off, RC loss, motor timeout/fault, or stale policy/control. */
+      comm_policy_armed = false;
+      comm_active_mode = Chassis_Off;
+      Comm_Info.Last_Chassis_Mode = Comm_Info.Chassis_Mode;
+      Comm_Info.Chassis_Mode = Chassis_Off;
+      Comm_SendWheelCurrent(0, 0);
+      Comm_SetHipEnable(false);
+      motor_state = COMM_MOTORS_OFF;
+      rearm_required = drive_requested || !online;
+      last_wake = xTaskGetTickCount();
+    }
+
+    Comm_Info.Last_Chassis_Mode = Comm_Info.Chassis_Mode;
+    Comm_Info.Chassis_Mode = (motor_state == COMM_MOTORS_ACTIVE) ? requested_mode : Chassis_Off;
+
+    vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(COMM_PERIOD_MS));
+  }
+}
 
 bool Comm_IsPolicyArmed(void)
 {
@@ -53,7 +148,7 @@ static Chassis_Mode_e Comm_SelectChassisMode(uint8_t s0, uint8_t s1)
     switch (s0)
     {
     case 1U:
-      return Chassis_Off; /* 右上 + 左上：Normal 行驶（内建自动跌倒检测与 Recover 无缝切换） */
+      return Chassis_Jump; /* 右上 + 左上：Normal 行驶（内建自动跌倒检测与 Recover 无缝切换） */
     case 3U:
       return Chassis_Spin; /* 右上 + 左中：失能 */
     case 2U:
@@ -184,94 +279,5 @@ static void CAN_Send_Msg(const float torque[ACTION_DIM], float hip_kd)
     /* 激活态下在 DM8009 本地附加零延迟 MIT 阻尼 hip_kd（v_des=0, KP=0），
      * 阻尼项 -KD * dq 在任意正负号约定下均与转速反向，不改变力矩方向。 */
     DM_Motor_CAN_TxMessage(&FDCAN2_TxFrame, &Hip_Motor[i], 0.0f, 0.0f, 0.0f, hip_kd, hip_nm);
-  }
-}
-
-void Comm_Task(void const *argument)
-{
-  (void)argument;
-  static const float zero_torque[ACTION_DIM] = {0};
-  Comm_MotorState motor_state = COMM_MOTORS_OFF;
-  TickType_t hips_started = 0;
-  TickType_t last_wake = xTaskGetTickCount();
-  bool rearm_required = false;
-
-  comm_policy_armed = false;
-  comm_active_mode = Chassis_Off;
-  Comm_Info.Chassis_Mode = Chassis_Off;
-  Comm_Info.Last_Chassis_Mode = Chassis_Off;
-
-  for (;;)
-  {
-    float torque[ACTION_DIM];
-    bool online = false;
-    const Chassis_Mode_e requested_mode = Comm_ReadRequestedMode(&online);
-    const bool drive_requested = requested_mode != Chassis_Off;
-    const bool torque_valid = drive_requested && Control_ReadLatestTorque(torque);
-    const bool waiting_for_feedback = motor_state == COMM_MOTORS_STARTING && xTaskGetTickCount() - hips_started < pdMS_TO_TICKS(MOTOR_START_TIMEOUT_MS);
-
-    /* Clear fault/disconnect re-arm latch only after RC is online and switch returns to OFF. */
-    if (online && !drive_requested)
-    {
-      rearm_required = false;
-    }
-
-    if (motor_state == COMM_MOTORS_OFF)
-    {
-      comm_policy_armed = false;
-      comm_active_mode = Chassis_Off;
-      Comm_SendWheelCurrent(0, 0);
-      if (drive_requested && !rearm_required)
-      {
-        if (Comm_SetHipEnable(true))
-        {
-          motor_state = COMM_MOTORS_STARTING;
-          comm_active_mode = requested_mode;
-          comm_policy_armed = true;
-          hips_started = xTaskGetTickCount();
-        }
-        else
-        {
-          Comm_SetHipEnable(false);
-          rearm_required = true;
-        }
-        last_wake = xTaskGetTickCount();
-      }
-    }
-    else if (torque_valid)
-    {
-      /* Staying in COMM_MOTORS_ACTIVE lets you switch between active modes
-       * (e.g., Chassis_Follow <-> Chassis_Recover <-> Chassis_Spin <-> Chassis_Jump)
-       * seamlessly without re-sending Motor_Enable or interrupting CAN torque frames. */
-      motor_state = COMM_MOTORS_ACTIVE;
-      comm_active_mode = requested_mode;
-      comm_policy_armed = true;
-      CAN_Send_Msg(torque, HIP_MIT_LOCAL_KD);
-    }
-    else if (drive_requested && waiting_for_feedback)
-    {
-      /* Send zero-torque frames while waiting for DM8009 feedback + first policy tick
-       * so command-driven DM8009 telemetry populates Control_ReadJointFeedback(). */
-      comm_active_mode = requested_mode;
-      CAN_Send_Msg(zero_torque, 0.0f);
-    }
-    else
-    {
-      /* Safe shutdown on switch-off, RC loss, motor timeout/fault, or stale policy/control. */
-      comm_policy_armed = false;
-      comm_active_mode = Chassis_Off;
-      Comm_Info.Last_Chassis_Mode = Comm_Info.Chassis_Mode;
-      Comm_Info.Chassis_Mode = Chassis_Off;
-      Comm_SendWheelCurrent(0, 0);
-      Comm_SetHipEnable(false);
-      motor_state = COMM_MOTORS_OFF;
-      rearm_required = drive_requested || !online;
-      last_wake = xTaskGetTickCount();
-    }
-
-    Comm_Info.Last_Chassis_Mode = Comm_Info.Chassis_Mode;
-    Comm_Info.Chassis_Mode = (motor_state == COMM_MOTORS_ACTIVE) ? requested_mode : Chassis_Off;
-
-    vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(COMM_PERIOD_MS));
   }
 }
