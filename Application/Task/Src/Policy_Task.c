@@ -4,13 +4,91 @@
 #include "Detect_Task.h"
 #include "cmsis_os.h"
 #include "Task_Config.h"
-#include "policy_firmware.h"
-#include "cube_ai.h"
+#include "wheelleg_chassis.h"
 #include "remote_control.h"
 #include "INS_Task.h"
-#include "motor.h"
+#include <math.h>
 #include <string.h>
 #include "Config.h"
+
+#define POLICY_PERIOD_S (POLICY_PERIOD_MS / 1000.0f)
+#define NORMAL_FLAG_IDX 28
+#define RECOVER_FLAG_IDX 31
+#define GYRO_FRAME_COMMAND 1
+#define RECOVER_STABLE_SECONDS 5.0f
+#define RECOVER_STABLE_TILT_DEG 12.0f
+#define RECOVER_STABLE_HEIGHT_ERROR 0.04f
+#define RECOVER_STABLE_SPEED 0.15f
+#define RECOVER_STABLE_ANGULAR_SPEED 0.4f
+#define WHEEL_CONTACT_THRESHOLD 5.0f
+
+static void normal_tail(float tail[7])
+{
+    memset(tail, 0, 7 * sizeof(float));
+    tail[0] = 1.0f;
+}
+
+/* Use world command heading and body yaw as in the command path. */
+static void gyro_tail(float tail[7], float speed, float heading, float yaw)
+{
+    float joint = -yaw;
+    if (GYRO_FRAME_COMMAND) {
+        if (speed > 0.0f) {
+            joint += heading;
+        }
+        heading = 0.0f;
+    }
+    tail[0] = 0.0f;
+    tail[1] = 1.0f;
+    tail[2] = speed;
+    tail[3] = sinf(heading);
+    tail[4] = cosf(heading);
+    tail[5] = sinf(joint);
+    tail[6] = cosf(joint);
+}
+
+static void jump_tail(float tail[7], float scaled_target, float state_time)
+{
+    memset(tail, 0, 7 * sizeof(float));
+    tail[4] = 1.0f;
+    tail[5] = scaled_target;
+    tail[6] = state_time;
+}
+
+typedef struct {
+    bool active;
+    float stable_seconds;
+} recovery_state;
+
+static void recovery_begin(recovery_state *state)
+{
+    state->active = true;
+    state->stable_seconds = 0.0f;
+}
+
+/* Supply measured contact forces, height error and speed norms each policy tick. */
+static void recovery_tail(
+    recovery_state *state, float tail[7], float dt, float gravity_z,
+    const float wheel_force[2], float height_error, float speed, float angular_speed)
+{
+    if (state->active) {
+        float tilt = RECOVER_STABLE_TILT_DEG * 0.017453292519943295f;
+        bool stable =
+            -gravity_z >= cosf(tilt)
+            && wheel_force[0] > WHEEL_CONTACT_THRESHOLD
+            && wheel_force[1] > WHEEL_CONTACT_THRESHOLD
+            && fabsf(height_error) <= RECOVER_STABLE_HEIGHT_ERROR
+            && speed <= RECOVER_STABLE_SPEED
+            && angular_speed <= RECOVER_STABLE_ANGULAR_SPEED;
+        state->stable_seconds = stable ? state->stable_seconds + dt : 0.0f;
+        state->active = state->stable_seconds < RECOVER_STABLE_SECONDS - 1.0e-5f;
+    }
+    normal_tail(tail);
+    if (state->active) {
+        tail[0] = 0.0f;
+        tail[RECOVER_FLAG_IDX - NORMAL_FLAG_IDX] = 1.0f;
+    }
+}
 
 typedef enum
 {
@@ -41,9 +119,6 @@ typedef struct
     bool trigger_latched;
 } Policy_JumpState_t;
 
-static float previous_action[ACTION_DIM] = {0};
-static bool policy_action_valid;
-static TickType_t policy_action_tick;
 static recovery_state policy_recovery_state;
 static float policy_crouch_stable_s;
 static bool policy_gyro_ref_valid;
@@ -74,32 +149,74 @@ static float Policy_Jump_HeightTarget(void);
 static float Policy_Jump_StateTime(void);
 static bool Policy_Observation_Update(bool integrate_commands, bool gyro_mode, bool jump_mode,
                                       Policy_GyroCmd_t *gyro_cmd, float *jump_trigger_out);
-static CubeAi_Status RunPolicy(
-    const float command[3], float height_target_m,
-    const float body_gyro[3], const float body_gravity[3],
-    const float joint_pos[6], const float joint_vel[6],
-    const float tail[7], float action[ACTION_DIM]);
+
 
 Policy_Info_Typedef Policy_Info;
+
+
+static bool valid;
+static TickType_t published;
+static float scratch[ACTION_DIM];
+
+static void lock(void) { taskENTER_CRITICAL(); }
+static void unlock(void) { taskEXIT_CRITICAL(); }
+
+static void publish(const void *action)
+{
+    valid = action != NULL;
+    if (valid) {
+        memcpy(Policy_Info.action, action, sizeof Policy_Info.action);
+        published = xTaskGetTickCount();
+    } else {
+        memset(Policy_Info.action, 0, sizeof Policy_Info.action);
+        memset(Policy_Info.torque, 0, sizeof Policy_Info.torque);
+    }
+}
+
+static PolicyPipeline pipeline = {
+    .active = &Policy_Default,
+    .history = Policy_Info.previous_action, .scratch = scratch, .action_bytes = sizeof scratch,
+    .lock = lock, .unlock = unlock, .publish = publish,
+};
+
+PolicyState Policy_GetState(void) { return Pipeline_State(&pipeline); }
+uint32_t Policy_GetGeneration(void) { return Pipeline_Generation(&pipeline); }
+void Policy_EmergencyStop(void) { Pipeline_EmergencyStop(&pipeline); }
+const PolicyDefinition *Policy_GetActive(void) { return Pipeline_Active(&pipeline); }
+bool Policy_RequestSwitch(const PolicyDefinition *policy) { return Pipeline_Request(&pipeline, policy); }
+
+bool Policy_ResetEmergency(void)
+{
+    lock();
+    bool reset = Comm_CanResetPolicy() && Pipeline_ResetEmergency(&pipeline);
+    unlock();
+    return reset;
+}
+
+bool Policy_ReadLatestAction(float action[ACTION_DIM])
+{
+    lock();
+    bool fresh = valid && xTaskGetTickCount() - published < pdMS_TO_TICKS(POLICY_ACTION_TIMEOUT_MS);
+    if (fresh) memcpy(action, Policy_Info.action, sizeof Policy_Info.action);
+    unlock();
+    return fresh;
+}
 
 /* 函数签名与 freertos.c 中的 extern 声明（`void const *argument`）一致。 */
 void Policy_Task(void const *argument)
 {
     (void)argument;
     Policy_Init();
-    CubeAi_Status status = CubeAi_Init();
-    if (status != CUBE_AI_OK)
-    {
-        Policy_ResetRuntimeState();
-        vTaskDelete(NULL);
-        return;
-    }
-
     TickType_t last_wake = xTaskGetTickCount();
-    float action[ACTION_DIM];
 
     for (;;)
     {
+        Pipeline_Init(&pipeline);
+        if (Policy_GetState() == POLICY_EMERGENCY || Policy_GetState() == POLICY_INIT) {
+            Policy_ResetRuntimeState();
+            vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(POLICY_PERIOD_MS));
+            continue;
+        }
         const bool rc_online = !remote_ctrl.rc_lost;
 
         /* 仅当 Comm_Task 已使能底盘（启动中或已激活）且遥控在线时，才运行闭环推理。
@@ -131,6 +248,7 @@ void Policy_Task(void const *argument)
                                                              &gyro_cmd, &jump_trigger);
         const bool run_policy = armed && sensors_fresh;
 
+        Pipeline_SetRunning(&pipeline, run_policy);
         if (run_policy)
         {
             /* 1. 从 Detect_Task 读取跌倒检测结果（以及预留的手动 Chassis_Recover 入口）：
@@ -175,7 +293,7 @@ void Policy_Task(void const *argument)
                 const float gz = Policy_Info.body_gyro[2];
                 const float angular_speed = sqrtf(gx * gx + gy * gy + gz * gz);
 
-                recovery_tail(&policy_recovery_state, tail, CONTROL_PERIOD_S,
+                recovery_tail(&policy_recovery_state, tail, POLICY_PERIOD_S,
                               Policy_Info.body_gravity[2], wheel_force,
                               height_error, speed, angular_speed);
 
@@ -189,7 +307,7 @@ void Policy_Task(void const *argument)
                         (-Policy_Info.body_gravity[2]) >= cosf(POLICY_RECOVER_CROUCH_TILT_DEG * DegreesToRadians) &&
                         speed <= POLICY_RECOVER_CROUCH_SPEED_MPS &&
                         angular_speed <= RECOVER_STABLE_ANGULAR_SPEED;
-                    policy_crouch_stable_s = crouch_stable ? (policy_crouch_stable_s + CONTROL_PERIOD_S) : 0.0f;
+                    policy_crouch_stable_s = crouch_stable ? (policy_crouch_stable_s + POLICY_PERIOD_S) : 0.0f;
                     if (policy_crouch_stable_s >= POLICY_RECOVER_CROUCH_CONFIRM_S - 1.0e-5f)
                     {
                         policy_recovery_state.active = false;
@@ -229,7 +347,7 @@ void Policy_Task(void const *argument)
                 if (policy_jump.phase == POLICY_JUMP_IDLE)
                 {
                     /* 空闲态推进冷却计时，并检测 ch4 上升沿触发。 */
-                    Policy_Jump_Step(CONTROL_PERIOD_S, &jump_fb, jump_fb_ok,
+                    Policy_Jump_Step(POLICY_PERIOD_S, &jump_fb, jump_fb_ok,
                                      Policy_Info.body_gravity[2], 0.0f);
                     if (!policy_jump.trigger_latched &&
                         fabsf(jump_trigger) >= POLICY_JUMP_TRIGGER_THRESHOLD)
@@ -247,7 +365,7 @@ void Policy_Task(void const *argument)
                     /* 跳跃进行中按 50 Hz 推进 CROUCH -> THRUST -> FLIGHT -> LAND -> IDLE。 */
                     const float wheel_speed_mps =
                         0.5f * (Policy_Info.joint_vel[4] + Policy_Info.joint_vel[5]) * WHEEL_RADIUS_M;
-                    Policy_Jump_Step(CONTROL_PERIOD_S, &jump_fb, jump_fb_ok,
+                    Policy_Jump_Step(POLICY_PERIOD_S, &jump_fb, jump_fb_ok,
                                      Policy_Info.body_gravity[2], wheel_speed_mps);
                     if (policy_jump.phase == POLICY_JUMP_IDLE)
                     {
@@ -274,55 +392,26 @@ void Policy_Task(void const *argument)
                 normal_tail(tail);
             }
 
-            status = RunPolicy(
-                Policy_Info.command,
-                Policy_Info.height_target_m,
-                Policy_Info.body_gyro,
-                Policy_Info.body_gravity,
-                Policy_Info.joint_pos,
-                Policy_Info.joint_vel,
-                tail,
-                action);
+            memcpy(Policy_Info.tail, tail, sizeof Policy_Info.tail);
+            const PolicyFrame frame = {
+                .command = Policy_Info.command, .height = Policy_Info.height_target_m,
+                .gyro = Policy_Info.body_gyro, .gravity = Policy_Info.body_gravity,
+                .position = Policy_Info.joint_pos, .velocity = Policy_Info.joint_vel, .tail = tail,
+            };
+            WheellegPolicy_Step(&pipeline, &frame);
             policy_last_mode = active_mode;
         }
         else
         {
             /* 在失能/故障状态下清除 previous_action、恢复状态和命令，
              * 以免陈旧历史在重新使能时泄漏进第一个策略周期。 */
-            status = CUBE_AI_RUNTIME_ERROR;
             Policy_ResetRuntimeState();
         }
 
-        taskENTER_CRITICAL();
-        policy_action_valid = run_policy && status == CUBE_AI_OK;
-        if (policy_action_valid)
-        {
-            memcpy(Policy_Info.action, action, sizeof Policy_Info.action);
-            policy_action_tick = xTaskGetTickCount();
-        }
-        else
-        {
-            memset(Policy_Info.action, 0, sizeof Policy_Info.action);
-        }
-        taskEXIT_CRITICAL();
 
         vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(POLICY_PERIOD_MS));
     }
 }
-/* 读取最新策略动作（闭环力矩指令），若返回 true 则 action[ACTION_DIM] 已更新且有效。 */
-bool Policy_ReadLatestAction(float action[ACTION_DIM])
-{
-    taskENTER_CRITICAL();
-    const TickType_t age = xTaskGetTickCount() - policy_action_tick;
-    const bool valid = policy_action_valid && age < pdMS_TO_TICKS(POLICY_ACTION_TIMEOUT_MS);
-    if (valid)
-    {
-        memcpy(action, Policy_Info.action, sizeof Policy_Info.action);
-    }
-    taskEXIT_CRITICAL();
-    return valid;
-}
-
 bool Policy_IsJumpActive(void)
 {
     return policy_jump_in_progress;
@@ -336,8 +425,6 @@ static void Policy_Init(void)
 
 static void Policy_ResetRuntimeState(void)
 {
-    memset(previous_action, 0, sizeof previous_action);
-    memset(Policy_Info.previous_action, 0, sizeof Policy_Info.previous_action);
     memset(Policy_Info.command, 0, sizeof Policy_Info.command);
     policy_recovery_state.active = false;
     policy_recovery_state.stable_seconds = 0.0f;
@@ -364,7 +451,7 @@ static float Policy_NormalizeStick(int16_t raw)
     const float span = 660.0f - (float)RC_STICK_DEADZONE;
     const float shifted = (raw > 0) ? (float)(raw - RC_STICK_DEADZONE)
                                     : (float)(raw + RC_STICK_DEADZONE);
-    return clamp(shifted / span, -1.0f, 1.0f);
+    return wheelleg_clamp(shifted / span, -1.0f, 1.0f);
 }
 
 static void Policy_ApplyImuMountTrim(float vec[3])
@@ -396,7 +483,7 @@ static void Policy_ApplyImuMountTrim(float vec[3])
 }
 static float Policy_Smoothstep(float u)
 {
-    u = clamp(u, 0.0f, 1.0f);
+    u = wheelleg_clamp(u, 0.0f, 1.0f);
     return u * u * (3.0f - 2.0f * u);
 }
 
@@ -458,7 +545,7 @@ static void Policy_Jump_LandingReach(float *reach_out, float *reach_rate_out)
     const float nominal = fmaxf(2.0f * policy_jump.extension_velocity / POLICY_JUMP_GRAVITY_M_S2,
                                 POLICY_JUMP_MIN_FLIGHT_REF_S);
     const float start = nominal - POLICY_JUMP_LANDING_REACH_S;
-    const float u = clamp((flight_age - start) / POLICY_JUMP_LANDING_REACH_S, 0.0f, 1.0f);
+    const float u = wheelleg_clamp((flight_age - start) / POLICY_JUMP_LANDING_REACH_S, 0.0f, 1.0f);
     *reach_out = Policy_Smoothstep(u);
     *reach_rate_out = Policy_SmoothstepRate(u, POLICY_JUMP_LANDING_REACH_S);
 }
@@ -481,7 +568,7 @@ static float Policy_Jump_HeightTarget(void)
         const float elapsed = policy_jump.age +
                               ((policy_jump.phase == POLICY_JUMP_FLIGHT) ? policy_jump.flight_start_elapsed : 0.0f);
         const float flight_age = fmaxf(0.0f, elapsed - policy_jump.extension_elapsed);
-        const float u = clamp(flight_age / POLICY_JUMP_RETRACTION_S, 0.0f, 1.0f);
+        const float u = wheelleg_clamp(flight_age / POLICY_JUMP_RETRACTION_S, 0.0f, 1.0f);
         float span = policy_jump.extension_span - POLICY_JUMP_RETRACTION_DIST_M * Policy_Smoothstep(u);
         float span_rate = -POLICY_JUMP_RETRACTION_DIST_M * Policy_SmoothstepRate(u, POLICY_JUMP_RETRACTION_S);
 
@@ -496,7 +583,7 @@ static float Policy_Jump_HeightTarget(void)
         const float cmd = POLICY_JUMP_RETRACTION_CMD_HEIGHT_M +
                           (support_cmd - POLICY_JUMP_RETRACTION_CMD_HEIGHT_M) * reach;
         const float min_h = fminf(POLICY_JUMP_CROUCH_HEIGHT_M, POLICY_JUMP_RETRACTION_CMD_HEIGHT_M);
-        return clamp(cmd, min_h, POLICY_JUMP_EXTENSION_HEIGHT_M);
+        return wheelleg_clamp(cmd, min_h, POLICY_JUMP_EXTENSION_HEIGHT_M);
     }
 
     if (policy_jump.phase == POLICY_JUMP_LAND)
@@ -531,7 +618,7 @@ static float Policy_Jump_StateTime(void)
     const unsigned phase = (policy_jump.phase <= POLICY_JUMP_LAND)
                                ? (unsigned)policy_jump.phase
                                : (unsigned)POLICY_JUMP_LAND;
-    const float progress = clamp(policy_jump.age / phase_durations[phase], 0.0f, 0.999f);
+    const float progress = wheelleg_clamp(policy_jump.age / phase_durations[phase], 0.0f, 0.999f);
     return ((float)phase + progress) * 0.2f;
 }
 
@@ -582,7 +669,7 @@ static void Policy_Jump_Step(float dt, const Control_JumpFeedback_t *fb, bool fb
     if (policy_jump.phase == POLICY_JUMP_THRUST)
     {
         policy_jump.push_speed_xy = fabsf(wheel_speed_mps);
-        policy_jump.est_vz = clamp(policy_jump.est_vz + body_az * dt, -2.0f, 4.5f);
+        policy_jump.est_vz = wheelleg_clamp(policy_jump.est_vz + body_az * dt, -2.0f, 4.5f);
         const float vz_now = fmaxf(policy_jump.est_vz, leg_vz);
         if (fb_valid && vz_now > 0.15f && base_h > policy_jump.root_at_thrust + 0.01f)
         {
@@ -596,9 +683,9 @@ static void Policy_Jump_Step(float dt, const Control_JumpFeedback_t *fb, bool fb
         {
             policy_jump.extension_reached = true;
             policy_jump.extension_elapsed = age;
-            policy_jump.extension_span = clamp(base_h, POLICY_JUMP_STAND_HEIGHT_M,
+            policy_jump.extension_span = wheelleg_clamp(base_h, POLICY_JUMP_STAND_HEIGHT_M,
                                                POLICY_JUMP_EXTENSION_HEIGHT_M);
-            policy_jump.extension_velocity = clamp(vz_now, 1.2f, 3.2f);
+            policy_jump.extension_velocity = wheelleg_clamp(vz_now, 1.2f, 3.2f);
         }
 
         /* 离地确认：双轮支持力均低于 20 N 且机体竖直加速度跌入自由落体区（< -4 m/s^2）。 */
@@ -610,9 +697,9 @@ static void Policy_Jump_Step(float dt, const Control_JumpFeedback_t *fb, bool fb
             {
                 policy_jump.extension_reached = true;
                 policy_jump.extension_elapsed = age;
-                policy_jump.extension_span = clamp(base_h, POLICY_JUMP_STAND_HEIGHT_M,
+                policy_jump.extension_span = wheelleg_clamp(base_h, POLICY_JUMP_STAND_HEIGHT_M,
                                                    POLICY_JUMP_EXTENSION_HEIGHT_M);
-                policy_jump.extension_velocity = clamp(vz_now, 1.2f, 3.2f);
+                policy_jump.extension_velocity = wheelleg_clamp(vz_now, 1.2f, 3.2f);
             }
             policy_jump.flight_start_elapsed = age;
             policy_jump.phase = POLICY_JUMP_FLIGHT;
@@ -639,9 +726,9 @@ static void Policy_Jump_Step(float dt, const Control_JumpFeedback_t *fb, bool fb
         {
             policy_jump.extension_reached = true;
             policy_jump.extension_elapsed = elapsed;
-            policy_jump.extension_span = clamp(base_h, POLICY_JUMP_STAND_HEIGHT_M,
+            policy_jump.extension_span = wheelleg_clamp(base_h, POLICY_JUMP_STAND_HEIGHT_M,
                                                POLICY_JUMP_EXTENSION_HEIGHT_M);
-            policy_jump.extension_velocity = clamp(policy_jump.est_vz, 1.2f, 3.2f);
+            policy_jump.extension_velocity = wheelleg_clamp(policy_jump.est_vz, 1.2f, 3.2f);
         }
 
         /* 着陆确认：支持力超过 20 N 且竖直加速度跳出自由落体区（> -3 m/s^2），或单轮冲击超过 80 N。 */
@@ -650,7 +737,7 @@ static void Policy_Jump_Step(float dt, const Control_JumpFeedback_t *fb, bool fb
                               (max_force > POLICY_JUMP_TOUCHDOWN_FORCE_OVERRIDE_N));
         if (touched)
         {
-            policy_jump.root_at_touch = clamp(base_h, POLICY_JUMP_TOUCH_HEIGHT_MIN_M,
+            policy_jump.root_at_touch = wheelleg_clamp(base_h, POLICY_JUMP_TOUCH_HEIGHT_MIN_M,
                                               POLICY_JUMP_EXTENSION_HEIGHT_M);
             policy_jump.phase = POLICY_JUMP_LAND;
             policy_jump.age = 0.0f;
@@ -730,7 +817,7 @@ static bool Policy_Observation_Update(bool integrate_commands, bool gyro_mode, b
             policy_gyro_ref_yaw += POLICY_YAW_STICK_SIGN *
                                    Policy_NormalizeStick(ch0) *
                                    POLICY_GYRO_VIRTUAL_YAW_RATE_RAD_S *
-                                   CONTROL_PERIOD_S;
+                                   POLICY_PERIOD_S;
             if (policy_gyro_ref_yaw >= PI)
             {
                 policy_gyro_ref_yaw -= 2.0f * PI;
@@ -779,7 +866,7 @@ static bool Policy_Observation_Update(bool integrate_commands, bool gyro_mode, b
         Policy_Info.command[2] = POLICY_YAW_STICK_SIGN * Policy_NormalizeStick(ch0) * POLICY_MAX_YAW_RATE_RAD_S;
         if (policy_jump.phase == POLICY_JUMP_IDLE)
         {
-            const float dh = clamp(POLICY_JUMP_STAND_HEIGHT_M - Policy_Info.height_target_m,
+            const float dh = wheelleg_clamp(POLICY_JUMP_STAND_HEIGHT_M - Policy_Info.height_target_m,
                                    -POLICY_HEIGHT_STEP_M, POLICY_HEIGHT_STEP_M);
             Policy_Info.height_target_m += dh;
         }
@@ -817,38 +904,4 @@ static bool Policy_Observation_Update(bool integrate_commands, bool gyro_mode, b
     Policy_ApplyImuMountTrim(Policy_Info.body_gravity);
 
     return Control_ReadJointFeedback(Policy_Info.joint_pos, Policy_Info.joint_vel);
-}
-
-static CubeAi_Status RunPolicy(
-    const float command[3], float height_target_m,
-    const float body_gyro[3], const float body_gravity[3],
-    const float joint_pos[6], const float joint_vel[6],
-    const float tail[7], float action[ACTION_DIM])
-{
-    float observation[ACTOR_DIM];
-
-    memcpy(Policy_Info.tail, tail, sizeof Policy_Info.tail);
-    memcpy(Policy_Info.previous_action, previous_action, sizeof Policy_Info.previous_action);
-
-    policy_observation(observation, command, height_target_m,
-                       body_gyro, body_gravity,
-                       joint_pos, joint_vel, previous_action, NULL, tail);
-
-    const CubeAi_Input input[] = {{observation, sizeof observation}};
-    const CubeAi_Output output[] = {{action, ACTION_DIM * sizeof(float)}};
-    CubeAi_Status status = CubeAi_Run(input, 1, output, 1);
-
-    if (status == CUBE_AI_OK)
-    {
-        for (size_t i = 0; i < ACTION_DIM; ++i)
-        {
-            if (!isfinite(action[i]))
-            {
-                return CUBE_AI_RUNTIME_ERROR;
-            }
-        }
-        memcpy(previous_action, action, sizeof previous_action);
-        memcpy(Policy_Info.previous_action, previous_action, sizeof Policy_Info.previous_action);
-    }
-    return status;
 }

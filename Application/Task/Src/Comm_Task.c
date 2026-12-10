@@ -22,7 +22,7 @@
 #include "bsp_can.h"
 #include "motor.h"
 #include "Config.h"
-#include "policy_firmware.h"
+#include "wheelleg_chassis.h"
 
 Comm_Info_Typedef Comm_Info;
 int16_t Control_C620Current[2];
@@ -45,6 +45,7 @@ void Comm_Task(void const *argument)
   TickType_t hips_started = 0;
   TickType_t last_wake = xTaskGetTickCount();
   bool rearm_required = false;
+  bool reset_switch_was_active = false;
 
   comm_policy_armed = false;
   comm_active_mode = Chassis_Off;
@@ -56,12 +57,23 @@ void Comm_Task(void const *argument)
     float torque[ACTION_DIM];
     bool online = false;
     const Chassis_Mode_e requested_mode = Comm_ReadRequestedMode(&online);
-    const bool drive_requested = requested_mode != Chassis_Off;
+    /* Explicit online switch-to-OFF after the motors have been disabled. */
+    if (motor_state == COMM_MOTORS_OFF && online && requested_mode == Chassis_Off &&
+        reset_switch_was_active && Policy_GetState() == POLICY_EMERGENCY)
+      Policy_ResetEmergency();
+    if (online && requested_mode != Chassis_Off) reset_switch_was_active = true;
+    if (motor_state == COMM_MOTORS_OFF && online && requested_mode == Chassis_Off)
+      reset_switch_was_active = false;
+    if (!online && motor_state != COMM_MOTORS_OFF) Policy_EmergencyStop();
+    const PolicyState policy_state = Policy_GetState();
+    const bool drive_requested = requested_mode != Chassis_Off &&
+                                 (policy_state == POLICY_RUNNING || policy_state == POLICY_STOP);
+    const uint32_t generation = Policy_GetGeneration();
     const bool torque_valid = drive_requested && Control_ReadLatestTorque(torque);
     const bool waiting_for_feedback = motor_state == COMM_MOTORS_STARTING && xTaskGetTickCount() - hips_started < pdMS_TO_TICKS(MOTOR_START_TIMEOUT_MS);
 
     /* Clear fault/disconnect re-arm latch only after RC is online and switch returns to OFF. */
-    if (online && !drive_requested)
+    if (online && requested_mode == Chassis_Off)
     {
       rearm_required = false;
     }
@@ -97,14 +109,20 @@ void Comm_Task(void const *argument)
       comm_active_mode = requested_mode;
       comm_policy_armed = true;
       const float hip_kd = Policy_IsJumpActive() ? HIP_MIT_JUMP_LOCAL_KD : HIP_MIT_LOCAL_KD;
-      CAN_Send_Msg(torque, hip_kd);
+      /* Serialize the final validation and the nonblocking FIFO writes with a task-level stop. */
+      taskENTER_CRITICAL();
+      if (generation == Policy_GetGeneration() && Policy_GetState() == POLICY_RUNNING)
+        CAN_Send_Msg(torque, hip_kd);
+      taskEXIT_CRITICAL();
     }
     else if (drive_requested && waiting_for_feedback)
     {
       /* Send zero-torque frames while waiting for DM8009 feedback + first policy tick
        * so command-driven DM8009 telemetry populates Control_ReadJointFeedback(). */
       comm_active_mode = requested_mode;
-      CAN_Send_Msg(zero_torque, 0.0f);
+      taskENTER_CRITICAL();
+      if (Policy_GetState() != POLICY_EMERGENCY) CAN_Send_Msg(zero_torque, 0.0f);
+      taskEXIT_CRITICAL();
     }
     else
     {
@@ -116,7 +134,8 @@ void Comm_Task(void const *argument)
       Comm_SendWheelCurrent(0, 0);
       Comm_SetHipEnable(false);
       motor_state = COMM_MOTORS_OFF;
-      rearm_required = drive_requested || !online;
+      if (drive_requested) Policy_EmergencyStop();
+      rearm_required = requested_mode != Chassis_Off || !online;
       last_wake = xTaskGetTickCount();
     }
 
@@ -130,6 +149,12 @@ void Comm_Task(void const *argument)
 bool Comm_IsPolicyArmed(void)
 {
   return comm_policy_armed;
+}
+
+bool Comm_CanResetPolicy(void)
+{
+  bool online;
+  return !comm_policy_armed && Comm_ReadRequestedMode(&online) == Chassis_Off && online;
 }
 
 Chassis_Mode_e Comm_GetActiveMode(void)
@@ -211,12 +236,15 @@ static bool Comm_SetHipEnable(bool enable)
   for (size_t i = 0; i < sizeof Hip_Motor / sizeof Hip_Motor[0]; ++i)
   {
     bool online;
-    if (enable && Comm_ReadRequestedMode(&online) == Chassis_Off)
+    taskENTER_CRITICAL();
+    if (enable && (Policy_GetState() == POLICY_EMERGENCY || Comm_ReadRequestedMode(&online) == Chassis_Off))
     {
+      taskEXIT_CRITICAL();
       return false;
     }
 
     DM_Motor_Command(&FDCAN2_TxFrame, &Hip_Motor[i], enable ? Motor_Enable : Motor_Disable);
+    taskEXIT_CRITICAL();
     /* 禁用时立即发送、零延迟，用于快速急停（FDCAN2 发送 FIFO 可容纳 8 帧）。
      * 使能时使用较短间隔（2 ms），而不是 30 ms，
      * 避免前面的髋关节电机在最后一个电机完成使能前就超过 MOTOR_FEEDBACK_TIMEOUT_MS。 */
@@ -236,7 +264,7 @@ static int16_t Comm_TorqueToC620(float torque_nm)
     return 0;
   }
   const float amps = torque_nm / M3508_OUTPUT_TORQUE_PER_AMP;
-  return (int16_t)lroundf(clamp(amps, -20.0f, 20.0f) * C620_COMMANDS_PER_AMP);
+  return (int16_t)lroundf(wheelleg_clamp(amps, -20.0f, 20.0f) * C620_COMMANDS_PER_AMP);
 }
 
 static void Comm_SendWheelCurrent(int16_t left, int16_t right)

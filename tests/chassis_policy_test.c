@@ -1,0 +1,128 @@
+#include "Policy_Task.h"
+#include "Task_Config.h"
+#include "cmsis_os.h"
+#include "Comm_Task.h"
+#include "Control_Task.h"
+#include "Detect_Task.h"
+#include "INS_Task.h"
+#include "remote_control.h"
+#include <stdlib.h>
+#include <assert.h>
+#include <math.h>
+
+Remote_Info_Typedef remote_ctrl;
+INS_Info_Typedef INS_Info;
+static bool armed;
+bool Comm_IsPolicyArmed(void) { return armed; }
+Chassis_Mode_e Comm_GetActiveMode(void) { return Chassis_Follow; }
+bool Detect_IsFallen(void) { return false; }
+bool Control_ReadJointFeedback(float position[ACTION_DIM], float velocity[ACTION_DIM])
+{
+    memset(position, 0, ACTION_DIM * sizeof(float));
+    memset(velocity, 0, ACTION_DIM * sizeof(float));
+    return true;
+}
+bool Control_ReadJumpFeedback(Control_JumpFeedback_t *fb) { (void)fb; return false; }
+bool Control_ReadRecoveryFeedback(float force[2], float *height)
+{
+    (void)force;
+    (void)height;
+    return false;
+}
+uint32_t policy_test_tick;
+static bool disarmed;
+bool Comm_CanResetPolicy(void) { return disarmed; }
+
+static unsigned calls;
+static bool interrupt_run;
+static bool invalid_output;
+static CubeAi_Status init_ok(void) { return CUBE_AI_OK; }
+static CubeAi_Status infer(const CubeAi_Input *in, size_t ni, const CubeAi_Output *out, size_t no)
+{
+    assert(ni == 1 && no == 1);
+    ++calls;
+    const float *obs = in->data;
+    float *action = out->data;
+    for (size_t i = 0; i < ACTION_DIM; ++i) action[i] = obs[0] + obs[22] + (float)i;
+    if (invalid_output) action[ACTION_DIM - 1] = NAN;
+    if (interrupt_run) Policy_EmergencyStop();
+    return CUBE_AI_OK;
+}
+static const size_t input_bytes[] = {ACTOR_DIM * sizeof(float)};
+static const size_t output_bytes[] = {ACTION_DIM * sizeof(float)};
+static const CubeAi_ModelInfo info = {.input_count = 1, .output_count = 1,
+    .input_bytes = input_bytes, .output_bytes = output_bytes};
+const CubeAi_Model CUBE_AI_DEFAULT_MODEL = {.init = init_ok, .run = infer, .info = &info};
+const CubeAi_Model alternate_model = {.init = init_ok, .run = infer, .info = &info};
+static const PolicyDefinition other = {&alternate_model, &Policy_WheellegCodec};
+
+/* At each yield the real task has finished one full policy cycle. */
+void vTaskDelayUntil(TickType_t *wake, TickType_t period)
+{
+    static unsigned cycle;
+    static uint32_t before_stop;
+    float action[ACTION_DIM];
+    assert(period == pdMS_TO_TICKS(POLICY_PERIOD_MS));
+    switch (++cycle) {
+    case 1:
+        assert(Policy_GetState() == POLICY_STOP && calls == 0);
+        armed = true;
+        break;
+    case 2:
+        assert(Policy_ReadLatestAction(action));
+        for (size_t i = 0; i < ACTION_DIM; ++i)
+            assert(action[i] == POLICY_MAX_VX_MPS + (float)i);
+        break;
+    case 3:
+        assert(Policy_ReadLatestAction(action) && action[0] == 2 * POLICY_MAX_VX_MPS);
+        policy_test_tick += POLICY_ACTION_TIMEOUT_MS;
+        assert(!Policy_ReadLatestAction(action));
+        assert(Policy_RequestSwitch(&other));
+        break;
+    case 4:
+        assert(Policy_GetActive() == &other);
+        assert(Policy_ReadLatestAction(action) && action[0] == POLICY_MAX_VX_MPS);
+        Policy_Info.torque[0] = 3;
+        before_stop = Policy_GetGeneration();
+        interrupt_run = true;
+        break;
+    case 5:
+        assert(Policy_GetState() == POLICY_EMERGENCY && Policy_GetGeneration() != before_stop);
+        for (unsigned i = 0; i < ACTION_DIM; ++i) {
+            assert(Policy_Info.action[i] == 0 && Policy_Info.previous_action[i] == 0);
+            assert(Policy_Info.torque[i] == 0);
+        }
+        assert(!Policy_ReadLatestAction(action) && !Policy_RequestSwitch(&Policy_Default));
+        assert(!Policy_ResetEmergency());
+        break;
+    case 6:
+        assert(calls == 4 && Policy_GetState() == POLICY_EMERGENCY);
+        armed = false;
+        disarmed = true;
+        assert(Policy_ResetEmergency());
+        break;
+    case 7:
+        assert(Policy_GetState() == POLICY_STOP);
+        interrupt_run = false;
+        armed = true;
+        break;
+    case 8:
+        assert(Policy_ReadLatestAction(action) && action[0] == POLICY_MAX_VX_MPS);
+        invalid_output = true;
+        break;
+    case 9:
+        assert(Policy_GetState() == POLICY_EMERGENCY && !Policy_ReadLatestAction(action));
+        exit(EXIT_SUCCESS);
+    default:
+        abort();
+    }
+    policy_test_tick += period;
+    *wake = policy_test_tick;
+}
+
+int main(void)
+{
+    remote_ctrl.DT7_rc.ch[3] = 660;
+    Policy_Task(NULL);
+    return EXIT_FAILURE;
+}

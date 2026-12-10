@@ -18,7 +18,7 @@
 /* Includes ------------------------------------------------------------------*/
 #include "stdint.h"
 #include "stdbool.h"
-#include "policy_constants.h"
+#include "wheelleg_chassis.h"
 
 /* Signed C620 current commands, left wheel then right wheel. */
 extern int16_t Control_C620Current[2];

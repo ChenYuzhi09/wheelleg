@@ -4,23 +4,17 @@
 #include <stdint.h>
 #include <string.h>
 
-#include CUBE_AI_MODEL_HEADER
-#include CUBE_AI_MODEL_DATA_HEADER
+#include "model_binding.h"
 
-#define JOIN_IMPL(prefix, suffix) prefix##suffix
-#define JOIN(prefix, suffix) JOIN_IMPL(prefix, suffix)
-#define MODEL_API(suffix) JOIN(CUBE_AI_MODEL_API, suffix)
-#define MODEL_VALUE(suffix) JOIN(CUBE_AI_MODEL_MACRO, suffix)
+#define INPUT_COUNT MODEL_IN_NUM
+#define OUTPUT_COUNT MODEL_OUT_NUM
+#define ACTIVATION_COUNT MODEL_DATA_ACTIVATIONS_COUNT
+#define ACTIVATION_ALIGNMENT MODEL_ACTIVATIONS_ALIGNMENT
 
-#define INPUT_COUNT MODEL_VALUE(_IN_NUM)
-#define OUTPUT_COUNT MODEL_VALUE(_OUT_NUM)
-#define ACTIVATION_COUNT MODEL_VALUE(_DATA_ACTIVATIONS_COUNT)
-#define ACTIVATION_ALIGNMENT MODEL_VALUE(_ACTIVATIONS_ALIGNMENT)
-
-static const size_t input_bytes[INPUT_COUNT] = MODEL_VALUE(_IN_SIZE_BYTES);
-static const size_t output_bytes[OUTPUT_COUNT] = MODEL_VALUE(_OUT_SIZE_BYTES);
+static const size_t input_bytes[INPUT_COUNT] = MODEL_IN_SIZE_BYTES;
+static const size_t output_bytes[OUTPUT_COUNT] = MODEL_OUT_SIZE_BYTES;
 static const CubeAi_ModelInfo model_info = {
-    .name = MODEL_VALUE(_MODEL_NAME),
+    .name = MODEL_MODEL_NAME,
     .input_count = INPUT_COUNT,
     .output_count = OUTPUT_COUNT,
     .input_bytes = input_bytes,
@@ -28,11 +22,17 @@ static const CubeAi_ModelInfo model_info = {
     .external_buffer_alignment = ACTIVATION_ALIGNMENT,
 };
 
+const CubeAi_Model CUBE_AI_MODEL_DESCRIPTOR = {
+    .init = CubeAi_Init,
+    .run = CubeAi_Run,
+    .info = &model_info,
+};
+
 #if ACTIVATION_COUNT > 0
 /* Reserve padding so every activation pool can start at an aligned address. */
-static const size_t activation_bytes[ACTIVATION_COUNT] = MODEL_VALUE(_DATA_ACTIVATIONS_SIZES);
+static const size_t activation_bytes[ACTIVATION_COUNT] = MODEL_DATA_ACTIVATIONS_SIZES;
 _Alignas(ACTIVATION_ALIGNMENT) static uint8_t activation_storage[
-    MODEL_VALUE(_DATA_ACTIVATIONS_SIZE) + (ACTIVATION_COUNT - 1) * (ACTIVATION_ALIGNMENT - 1)];
+    MODEL_DATA_ACTIVATIONS_SIZE + (ACTIVATION_COUNT - 1) * (ACTIVATION_ALIGNMENT - 1)];
 #endif
 
 static ai_handle network;
@@ -49,7 +49,7 @@ CubeAi_Status CubeAi_Deinit(void)
 {
     ready = false;
     if (network != AI_HANDLE_NULL) {
-        network = MODEL_API(_destroy)(network);
+        network = model_destroy(network);
     }
     return network == AI_HANDLE_NULL ? CUBE_AI_OK : CUBE_AI_RUNTIME_ERROR;
 }
@@ -75,7 +75,7 @@ CubeAi_Status CubeAi_Init(void)
     const ai_handle *pools = NULL;
 #endif
 
-    const ai_error error = MODEL_API(_create_and_init)(&network, pools, NULL);
+    const ai_error error = model_create_and_init(&network, pools, NULL);
     if (error.type != AI_ERROR_NONE || network == AI_HANDLE_NULL) {
         CubeAi_Deinit();
         return CUBE_AI_INIT_FAILED;
@@ -83,8 +83,8 @@ CubeAi_Status CubeAi_Init(void)
 
     ai_u16 input_count = 0;
     ai_u16 output_count = 0;
-    const ai_buffer *inputs = MODEL_API(_inputs_get)(network, &input_count);
-    const ai_buffer *outputs = MODEL_API(_outputs_get)(network, &output_count);
+    const ai_buffer *inputs = model_inputs_get(network, &input_count);
+    const ai_buffer *outputs = model_outputs_get(network, &output_count);
     if (!inputs || !outputs || input_count != INPUT_COUNT || output_count != OUTPUT_COUNT) {
         CubeAi_Deinit();
         return CUBE_AI_INIT_FAILED;
@@ -142,7 +142,7 @@ CubeAi_Status CubeAi_Run(const CubeAi_Input *inputs, size_t input_count,
         }
     }
 
-    if (MODEL_API(_run)(network, run_inputs, run_outputs) != 1) {
+    if (model_run(network, run_inputs, run_outputs) != 1) {
         return CUBE_AI_RUNTIME_ERROR;
     }
 

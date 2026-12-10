@@ -20,7 +20,7 @@
 #include "Task_Config.h"
 #include "Config.h"
 #include "motor.h"
-#include "policy_firmware.h"
+#include "wheelleg_chassis.h"
 #include "INS_Task.h"
 
 /* Hardware-to-MuJoCo (+Y left axis, URDF q=0) alignment tables configured in Config.h. */
@@ -28,6 +28,7 @@ const float Control_MotorSign[ACTION_DIM] = HW_MOTOR_SIGN_INIT;
 const float Control_HipZeroOffsetRad[4] = HW_HIP_ZERO_OFFSET_RAD_INIT;
 
 static bool control_torque_valid;
+static uint32_t control_generation;
 static TickType_t control_torque_tick;
 static SupportForceHistory_t support_history;
 
@@ -53,12 +54,13 @@ void Control_Task(void const *argument)
         float torque[ACTION_DIM] = {0};
         /* Only compute closed-loop torques while Comm_Task has armed the chassis
          * and both policy actions and all 6 motor feedbacks are fresh and fault-free. */
+        const uint32_t generation = Policy_GetGeneration();
         bool valid = Comm_IsPolicyArmed() &&
                      Policy_ReadLatestAction(action) &&
                      Control_ReadJointFeedback(position, velocity);
         if (valid)
         {
-            policy_motor_torque(torque, action, position, velocity);
+            Wheelleg_MotorTorque(torque, action, position, velocity);
             /* Reject any non-finite torque before publishing to CAN TX. */
             for (size_t i = 0; i < ACTION_DIM; ++i)
             {
@@ -72,6 +74,9 @@ void Control_Task(void const *argument)
         }
 
         taskENTER_CRITICAL();
+        valid = valid && Policy_GetState() == POLICY_RUNNING && generation == Policy_GetGeneration();
+        if (!valid) memset(torque, 0, sizeof torque);
+        control_generation = generation;
         memcpy(Policy_Info.torque, torque, sizeof Policy_Info.torque);
         control_torque_valid = valid;
         control_torque_tick = xTaskGetTickCount();
@@ -88,7 +93,7 @@ bool Control_ReadJointFeedback(float position[ACTION_DIM], float velocity[ACTION
     for (size_t i = 0; i < 4; ++i)
     {
         /* Convert physical DM8009 shaft angle/speed to MuJoCo +Y / URDF-zero coordinates
-         * expected by policy_observation() and policy_motor_torque(). */
+         * used by the wheelleg observer and torque controller. */
         position[i] = Control_MotorSign[i] *
                       (Hip_Motor[i].Data.Position - Control_HipZeroOffsetRad[i]);
         velocity[i] = Control_MotorSign[i] * Hip_Motor[i].Data.Velocity;
@@ -117,7 +122,8 @@ bool Control_ReadLatestTorque(float torque[ACTION_DIM])
 {
     taskENTER_CRITICAL();
     const TickType_t age = xTaskGetTickCount() - control_torque_tick;
-    const bool valid = control_torque_valid && age < pdMS_TO_TICKS(CONTROL_TORQUE_TIMEOUT_MS);
+    const bool valid = control_torque_valid && Policy_GetState() == POLICY_RUNNING &&
+                       control_generation == Policy_GetGeneration() && age < pdMS_TO_TICKS(CONTROL_TORQUE_TIMEOUT_MS);
     if (valid)
     {
         memcpy(torque, Policy_Info.torque, sizeof Policy_Info.torque);

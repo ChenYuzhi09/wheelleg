@@ -3,7 +3,15 @@
 
 #include <stdbool.h>
 #include <stdint.h>
-#include "policy_constants.h"
+#include "wheelleg_policy_io.h"
+
+void Policy_Task(void const *argument);
+bool Policy_RequestSwitch(const PolicyDefinition *policy);
+const PolicyDefinition *Policy_GetActive(void);
+void Policy_EmergencyStop(void);
+bool Policy_ResetEmergency(void);
+PolicyState Policy_GetState(void);
+uint32_t Policy_GetGeneration(void);
 
 typedef struct
 {

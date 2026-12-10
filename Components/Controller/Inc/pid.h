@@ -17,7 +17,7 @@
 #define CONTROLLER_PID_H
 
 /* Includes ------------------------------------------------------------------*/
-#include "config.h"
+#include "Config.h"
 #include "lpf.h"
 /* Exported defines -----------------------------------------------------------*/
 /**

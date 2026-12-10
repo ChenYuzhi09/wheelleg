@@ -33,6 +33,8 @@ enable_language(C ASM)
 
 # Create an executable object type
 add_executable(${CMAKE_PROJECT_NAME}
+    Application/Policy/wheelleg_policy_io.c
+    Application/Policy/wheelleg_chassis.c
     Application/Task/Src/Policy_Task.c
     Application/Task/Inc/Policy_Task.h)
 set_property(TARGET ${CMAKE_PROJECT_NAME} APPEND PROPERTY LINK_DEPENDS
@@ -63,14 +65,14 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     Application/Task/Src/Detect_Task.c
 
     # Board support package
-    BSP/Src/bsp_can.c
-    BSP/Src/bsp_uart.c
-    BSP/Src/bsp_adc.c
-    BSP/Src/bsp_gpio.c
-    BSP/Src/bsp_pwm.c
-    BSP/Src/bsp_spi.c
-    BSP/Src/bsp_tick.c
-    BSP/Src/bsp_mcu.c
+    Bsp/Src/bsp_can.c
+    Bsp/Src/bsp_uart.c
+    Bsp/Src/bsp_adc.c
+    Bsp/Src/bsp_gpio.c
+    Bsp/Src/bsp_pwm.c
+    Bsp/Src/bsp_spi.c
+    Bsp/Src/bsp_tick.c
+    Bsp/Src/bsp_mcu.c
 
     # Device components
     Components/Device/Src/motor.c
@@ -81,7 +83,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
 
     # Controllers and algorithms
     Components/Controller/Src/pid.c
-        Components/Controller/Src/Trajectory_Limiter.c
+        Components/Controller/Src/trajectory_limiter.c
     Components/Algorithm/Src/kalman_filter.c
     Components/Algorithm/Src/quaternion.c
     Components/Algorithm/Src/lpf.c
@@ -98,8 +100,9 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
 
 # Add include paths
 target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
+    Application/Policy
     Application/Task/Inc
-    BSP/Inc
+    Bsp/Inc
     Components/Device/Inc
     Components/Controller/Inc
     Components/Algorithm/Inc
