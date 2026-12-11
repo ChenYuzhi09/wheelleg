@@ -75,7 +75,7 @@ PID_Info_TypeDef TempCtrl_PID;
  * @brief Initializes the INS_Task.
  */
 static void INS_Task_Init(void);
-static void INS_ComputeGravity(const float quat[4], float gravity_out[3]);
+static bool INS_ComputeGravity(const float quat[4], float gravity_out[3]);
 static void BMI088_Temp_Control(float temp);
 
 /* USER CODE BEGIN Header_INS_Task */
@@ -85,6 +85,40 @@ static void BMI088_Temp_Control(float temp);
  * @retval None
  */
 /* USER CODE END Header_INS_Task */
+static void INS_RotateVector(const float rotation[3][3], const float input[3], float output[3])
+{
+  for (unsigned axis = 0; axis < 3; ++axis)
+  {
+    output[axis] = rotation[axis][0] * input[0] +
+                   rotation[axis][1] * input[1] +
+                   rotation[axis][2] * input[2];
+  }
+}
+
+/* Transform the chassis forward axis from INS to world with the EKF quaternion.
+ * Align the horizontal world axes with the nominal FLU mounting at EKF startup. */
+static bool INS_ComputeChassisYaw(const float quat[4], const float forward[3],
+                                  float rfu_to_flu_sign, float *yaw_deg)
+{
+  const float w = quat[0], x = quat[1], y = quat[2], z = quat[3];
+  const float ww = w * w, xx = x * x, yy = y * y, zz = z * z;
+  /* Both projected components carry the same quaternion norm squared. */
+  const float world_x = (ww + xx - yy - zz) * forward[0]
+                        + 2.0f * (x * y - w * z) * forward[1]
+                        + 2.0f * (x * z + w * y) * forward[2];
+  const float world_y = 2.0f * (x * y + w * z) * forward[0]
+                        + (ww - xx + yy - zz) * forward[1]
+                        + 2.0f * (y * z - w * x) * forward[2];
+  const float min_projection = 1.0e-3f * (ww + xx + yy + zz);
+  if (world_x * world_x + world_y * world_y <= min_projection * min_projection)
+  {
+    return false;
+  }
+
+  *yaw_deg = atan2f(-rfu_to_flu_sign * world_x, rfu_to_flu_sign * world_y) * RadiansToDegrees;
+  return true;
+}
+
 void INS_Task(void const *argument)
 {
   /* USER CODE BEGIN INS_Task */
@@ -93,6 +127,18 @@ void INS_Task(void const *argument)
 
   /* Initializes the INS_Task. */
   INS_Task_Init();
+
+  const float sign = POLICY_IMU_RFU_TO_FLU_SIGN;
+  const float pitch = POLICY_IMU_PITCH_OFFSET_DEG * DegreesToRadians;
+  const float roll = POLICY_IMU_ROLL_OFFSET_DEG * DegreesToRadians;
+  const float cp = cosf(pitch), sp = sinf(pitch);
+  const float cr = cosf(roll), sr = sinf(roll);
+  /* RFU to FLU, followed by pitch and roll mounting trims. */
+  const float body_rotation[3][3] = {
+    {0.0f,       sign * cp,        sp},
+    {-sign * cr,  sign * sr * sp, -sr * cp},
+    {-sign * sr, -sign * cr * sp,   cr * cp},
+  };
 
   /* Infinite loop */
   for (;;)
@@ -106,7 +152,7 @@ void INS_Task(void const *argument)
      * torn multi-axis vectors from different 1 kHz ticks. */
     float accel[3];
     float gyro[3];
-    float gravity[3] = {INS_Info.Gravity[0], INS_Info.Gravity[1], INS_Info.Gravity[2]};
+    float gravity[3];
 
     accel[0] = LowPassFilter2p_Update(&INS_AccelPF2p[0], BMI088_Info.Accel[1]);
     accel[1] = LowPassFilter2p_Update(&INS_AccelPF2p[1], -BMI088_Info.Accel[0]);
@@ -118,37 +164,57 @@ void INS_Task(void const *argument)
 
     /* Update the QuaternionEKF */
     QuaternionEKF_Update(&Quaternion_Info, gyro, accel, 0.001f);
-    INS_ComputeGravity(Quaternion_Info.quat, gravity);
+    float body_accel[3], body_gyro[3], body_gravity[3];
+    const bool gravity_valid = INS_ComputeGravity(Quaternion_Info.quat, gravity);
+    INS_RotateVector(body_rotation, accel, body_accel);
+    INS_RotateVector(body_rotation, gyro, body_gyro);
+
+    float body_pitch_deg = 0.0f;
+    float body_roll_deg = 0.0f;
+    if (gravity_valid)
+    {
+      INS_RotateVector(body_rotation, gravity, body_gravity);
+      /* Recover the ZYX pitch and roll from the chassis-frame down vector. */
+      const float gx = body_gravity[0];
+      const float gy = body_gravity[1];
+      const float gz = body_gravity[2];
+      body_pitch_deg = atan2f(gx, sqrtf(gy * gy + gz * gz)) * RadiansToDegrees;
+      body_roll_deg = atan2f(-gy, -gz) * RadiansToDegrees;
+    }
+
+    float body_yaw_deg;
+    const bool yaw_valid = gravity_valid &&
+        INS_ComputeChassisYaw(Quaternion_Info.quat, body_rotation[0], sign, &body_yaw_deg);
 
     taskENTER_CRITICAL();
-    memcpy(INS_Info.Accel, accel, sizeof(INS_Info.Accel));
-    memcpy(INS_Info.Gyro, gyro, sizeof(INS_Info.Gyro));
-    memcpy(INS_Info.Gravity, gravity, sizeof(INS_Info.Gravity));
+    memcpy(INS_Info.Accel, body_accel, sizeof(INS_Info.Accel));
+    memcpy(INS_Info.Gyro, body_gyro, sizeof(INS_Info.Gyro));
+    INS_Info.Pitch_Gyro = body_gyro[1] * RadiansToDegrees;
+    INS_Info.Yaw_Gyro = body_gyro[2] * RadiansToDegrees;
+    INS_Info.Roll_Gyro = body_gyro[0] * RadiansToDegrees;
+    if (gravity_valid)
+    {
+      memcpy(INS_Info.Gravity, body_gravity, sizeof(INS_Info.Gravity));
+      INS_Info.Pitch_Angle = body_pitch_deg;
+      INS_Info.Roll_Angle = body_roll_deg;
+    }
+    if (yaw_valid)
+    {
+      const float yaw_delta = body_yaw_deg - INS_Info.Last_Yaw_Angle;
+      if (yaw_delta < -180.0f)
+      {
+        INS_Info.YawRoundCount++;
+      }
+      else if (yaw_delta > 180.0f)
+      {
+        INS_Info.YawRoundCount--;
+      }
+      INS_Info.Yaw_Angle = body_yaw_deg;
+      INS_Info.Last_Yaw_Angle = body_yaw_deg;
+      INS_Info.Yaw_TolAngle = body_yaw_deg + INS_Info.YawRoundCount * 360.0f;
+    }
     memcpy(INS_Info.Angle, Quaternion_Info.EulerAngle, sizeof(INS_Info.Angle));
     taskEXIT_CRITICAL();
-
-    /* Update the Euler angle in degrees. */
-    INS_Info.Pitch_Angle = Quaternion_Info.EulerAngle[IMU_ANGLE_INDEX_PITCH] * 57.295779513f;
-    INS_Info.Yaw_Angle = Quaternion_Info.EulerAngle[IMU_ANGLE_INDEX_YAW] * 57.295779513f;
-    INS_Info.Roll_Angle = Quaternion_Info.EulerAngle[IMU_ANGLE_INDEX_ROLL] * 57.295779513f;
-
-    /* Update the yaw total angle */
-    if (INS_Info.Yaw_Angle - INS_Info.Last_Yaw_Angle < -180.f)
-    {
-      INS_Info.YawRoundCount++;
-    }
-    else if (INS_Info.Yaw_Angle - INS_Info.Last_Yaw_Angle > 180.f)
-    {
-      INS_Info.YawRoundCount--;
-    }
-    INS_Info.Last_Yaw_Angle = INS_Info.Yaw_Angle;
-
-    INS_Info.Yaw_TolAngle = INS_Info.Yaw_Angle + INS_Info.YawRoundCount * 360.f;
-
-    /* Update the INS gyro in degrees */
-    INS_Info.Pitch_Gyro = INS_Info.Gyro[IMU_GYRO_INDEX_PITCH] * RadiansToDegrees;
-    INS_Info.Yaw_Gyro = INS_Info.Gyro[IMU_GYRO_INDEX_YAW] * RadiansToDegrees;
-    INS_Info.Roll_Gyro = INS_Info.Gyro[IMU_GYRO_INDEX_ROLL] * RadiansToDegrees;
 
     /* 每 5 ms（200 Hz）执行一次 BMI088 恒温控制（目标 40 °C）。 */
     if (last_wake % 5U == 0U)
@@ -161,7 +227,7 @@ void INS_Task(void const *argument)
   /* USER CODE END INS_Task */
 }
 
-static void INS_ComputeGravity(const float quat[4], float gravity_out[3])
+static bool INS_ComputeGravity(const float quat[4], float gravity_out[3])
 {
   const float w = quat[0];
   const float x = quat[1];
@@ -170,7 +236,7 @@ static void INS_ComputeGravity(const float quat[4], float gravity_out[3])
   const float norm_squared = w * w + x * x + y * y + z * z;
   if (!isfinite(norm_squared) || norm_squared <= 0.0f)
   {
-    return;
+    return false;
   }
 
   /* Rotate the world down vector (0, 0, -1) into the remapped INS axes. */
@@ -178,6 +244,7 @@ static void INS_ComputeGravity(const float quat[4], float gravity_out[3])
   gravity_out[0] = 2.0f * (w * y - x * z) * inverse_norm_squared;
   gravity_out[1] = -2.0f * (w * x + y * z) * inverse_norm_squared;
   gravity_out[2] = (x * x + y * y - w * w - z * z) * inverse_norm_squared;
+  return true;
 }
 
 //------------------------------------------------------------------------------

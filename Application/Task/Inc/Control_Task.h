@@ -115,7 +115,8 @@ typedef struct
 extern Control_SupportForce_Typedef Control_SupportForce;
 
 bool Control_ReadJointFeedback(float position[ACTION_DIM], float velocity[ACTION_DIM]);
-bool Control_ReadLatestTorque(float torque[ACTION_DIM]);
+/* Both outputs describe the same valid control result when true is returned. */
+bool Control_ReadLatestTorque(float torque[ACTION_DIM], bool *jump_active);
 /* 原子读取双轮法向支持力估计 [N] 与离地标志；双侧均有效时返回 true（airborne 可传 NULL）。 */
 bool Control_ReadSupportForce(float wheel_force[2], uint8_t airborne[2]);
 /* 原子读取恢复模式所需的双轮法向支持力 [N] 与估计机体质心高度 [m]；双侧均有效时返回 true。 */

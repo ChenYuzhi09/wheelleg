@@ -22,37 +22,7 @@
 #include <math.h>
 #include <string.h>
 
-/* 跌倒回正迟滞角 [deg]：进入跌倒使用 POLICY_FALL_DETECT_TILT_DEG (45°)，
- * 回正至 40° 以内才清除 fallen 标志，避免在临界倾角附近抖动。 */
-#define DETECT_FALL_CLEAR_HYSTERESIS_DEG 5.0f
-
 Detect_Info_Typedef Detect_Info;
-
-static void Detect_ApplyImuMountTrim(float vec[3])
-{
-    const float pitch_rad = POLICY_IMU_PITCH_OFFSET_DEG * DegreesToRadians;
-    const float roll_rad = POLICY_IMU_ROLL_OFFSET_DEG * DegreesToRadians;
-
-    if (pitch_rad != 0.0f)
-    {
-        const float cp = cosf(pitch_rad);
-        const float sp = sinf(pitch_rad);
-        const float x = vec[0];
-        const float z = vec[2];
-        vec[0] = cp * x + sp * z;
-        vec[2] = -sp * x + cp * z;
-    }
-
-    if (roll_rad != 0.0f)
-    {
-        const float cr = cosf(roll_rad);
-        const float sr = sinf(roll_rad);
-        const float y = vec[1];
-        const float z = vec[2];
-        vec[1] = cr * y - sr * z;
-        vec[2] = sr * y + cr * z;
-    }
-}
 
 static void Detect_Fall_Update(float dt_s)
 {
@@ -72,15 +42,7 @@ static void Detect_Fall_Update(float dt_s)
         return;
     }
 
-    /* 与 Policy_Task 使用完全一致的 FLU 坐标变换和 IMU 安装偏角补偿。 */
-    float body_gravity[3] = {
-        POLICY_IMU_RFU_TO_FLU_SIGN * ins_gravity[1],
-        -POLICY_IMU_RFU_TO_FLU_SIGN * ins_gravity[0],
-        ins_gravity[2],
-    };
-    Detect_ApplyImuMountTrim(body_gravity);
-
-    float cos_tilt = -body_gravity[2] / sqrtf(norm_sq);
+    float cos_tilt = -ins_gravity[2] / sqrtf(norm_sq);
     VAL_LIMIT(cos_tilt, -1.0f, 1.0f);
     const float tilt_deg = acosf(cos_tilt) * RadiansToDegrees;
 
@@ -102,7 +64,7 @@ static void Detect_Fall_Update(float dt_s)
     }
     else
     {
-        const float clear_deg = POLICY_FALL_DETECT_TILT_DEG - DETECT_FALL_CLEAR_HYSTERESIS_DEG;
+        const float clear_deg = POLICY_FALL_DETECT_TILT_DEG;
         if (tilt_deg <= clear_deg)
         {
             fallen = false;

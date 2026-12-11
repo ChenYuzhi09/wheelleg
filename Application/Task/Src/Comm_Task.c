@@ -15,7 +15,6 @@
 #include "cmsis_os.h"
 #include "Comm_Task.h"
 #include "Control_Task.h"
-#include "Policy_Task.h"
 #include "remote_control.h"
 #include "Task_Config.h"
 #include "fdcan.h"
@@ -30,8 +29,9 @@ int16_t Control_C620Current[2];
 /* 当 Comm_Task 正在启动或正在主动驱动底盘时为 true；
  * Policy_Task 和 Control_Task 会读取该标志，
  * 以便在禁用时干净地重置推理状态。 */
-static volatile bool comm_policy_armed;
-static volatile Chassis_Mode_e comm_active_mode = Chassis_Off;
+static bool comm_policy_armed;
+static Chassis_Mode_e comm_active_mode = Chassis_Off;
+static void Comm_SetPolicyState(bool armed, Chassis_Mode_e mode);
 static Chassis_Mode_e Comm_ReadRequestedMode(bool *online);
 static void Comm_SendWheelCurrent(int16_t left, int16_t right);
 static bool Comm_SetHipEnable(bool enable);
@@ -46,18 +46,18 @@ void Comm_Task(void const *argument)
   TickType_t last_wake = xTaskGetTickCount();
   bool rearm_required = false;
 
-  comm_policy_armed = false;
-  comm_active_mode = Chassis_Off;
+  Comm_SetPolicyState(false, Chassis_Off);
   Comm_Info.Chassis_Mode = Chassis_Off;
   Comm_Info.Last_Chassis_Mode = Chassis_Off;
 
   for (;;)
   {
     float torque[ACTION_DIM];
+    bool jump_active = false;
     bool online = false;
     const Chassis_Mode_e requested_mode = Comm_ReadRequestedMode(&online);
     const bool drive_requested = requested_mode != Chassis_Off;
-    const bool torque_valid = drive_requested && Control_ReadLatestTorque(torque);
+    const bool torque_valid = drive_requested && Control_ReadLatestTorque(torque, &jump_active);
     const bool waiting_for_feedback = motor_state == COMM_MOTORS_STARTING && xTaskGetTickCount() - hips_started < pdMS_TO_TICKS(MOTOR_START_TIMEOUT_MS);
 
     /* Clear fault/disconnect re-arm latch only after RC is online and switch returns to OFF. */
@@ -68,16 +68,14 @@ void Comm_Task(void const *argument)
 
     if (motor_state == COMM_MOTORS_OFF)
     {
-      comm_policy_armed = false;
-      comm_active_mode = Chassis_Off;
+      Comm_SetPolicyState(false, Chassis_Off);
       Comm_SendWheelCurrent(0, 0);
       if (drive_requested && !rearm_required)
       {
         if (Comm_SetHipEnable(true))
         {
           motor_state = COMM_MOTORS_STARTING;
-          comm_active_mode = requested_mode;
-          comm_policy_armed = true;
+          Comm_SetPolicyState(true, requested_mode);
           hips_started = xTaskGetTickCount();
         }
         else
@@ -94,23 +92,21 @@ void Comm_Task(void const *argument)
        * (e.g., Chassis_Follow <-> Chassis_Recover <-> Chassis_Spin <-> Chassis_Jump)
        * seamlessly without re-sending Motor_Enable or interrupting CAN torque frames. */
       motor_state = COMM_MOTORS_ACTIVE;
-      comm_active_mode = requested_mode;
-      comm_policy_armed = true;
-      const float hip_kd = Policy_IsJumpActive() ? HIP_MIT_JUMP_LOCAL_KD : HIP_MIT_LOCAL_KD;
+      Comm_SetPolicyState(true, requested_mode);
+      const float hip_kd = jump_active ? HIP_MIT_JUMP_LOCAL_KD : HIP_MIT_LOCAL_KD;
       CAN_Send_Msg(torque, hip_kd);
     }
     else if (drive_requested && waiting_for_feedback)
     {
       /* Send zero-torque frames while waiting for DM8009 feedback + first policy tick
        * so command-driven DM8009 telemetry populates Control_ReadJointFeedback(). */
-      comm_active_mode = requested_mode;
+      Comm_SetPolicyState(true, requested_mode);
       CAN_Send_Msg(zero_torque, 0.0f);
     }
     else
     {
       /* Safe shutdown on switch-off, RC loss, motor timeout/fault, or stale policy/control. */
-      comm_policy_armed = false;
-      comm_active_mode = Chassis_Off;
+      Comm_SetPolicyState(false, Chassis_Off);
       Comm_Info.Last_Chassis_Mode = Comm_Info.Chassis_Mode;
       Comm_Info.Chassis_Mode = Chassis_Off;
       Comm_SendWheelCurrent(0, 0);
@@ -127,14 +123,24 @@ void Comm_Task(void const *argument)
   }
 }
 
-bool Comm_IsPolicyArmed(void)
+static void Comm_SetPolicyState(bool armed, Chassis_Mode_e mode)
 {
-  return comm_policy_armed;
+  taskENTER_CRITICAL();
+  comm_policy_armed = armed;
+  comm_active_mode = mode;
+  taskEXIT_CRITICAL();
 }
 
-Chassis_Mode_e Comm_GetActiveMode(void)
+bool Comm_ReadPolicyState(Chassis_Mode_e *mode)
 {
-  return comm_policy_armed ? comm_active_mode : Chassis_Off;
+  taskENTER_CRITICAL();
+  const bool armed = comm_policy_armed;
+  if (mode != NULL)
+  {
+    *mode = comm_active_mode;
+  }
+  taskEXIT_CRITICAL();
+  return armed;
 }
 
 /* 将 DT7 的 3x3 开关矩阵（s[1] 右侧，s[0] 左侧）映射为请求的底盘模式。

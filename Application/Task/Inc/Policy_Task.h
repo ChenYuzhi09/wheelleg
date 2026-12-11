@@ -5,6 +5,35 @@
 #include <stdint.h>
 #include "policy_constants.h"
 
+typedef enum
+{
+    Jump_Idle = 0U,
+    Jump_Crouch = 1U,
+    Jump_Thrust = 2U,
+    Jump_Flight = 3U,
+    Jump_Land = 4U,
+} Policy_JumpPhase_e;
+
+typedef struct
+{
+    Policy_JumpPhase_e phase;
+    float age;
+    float cooldown_s;
+    bool launched;
+    bool extension_reached;
+    float extension_elapsed;
+    float extension_span;
+    float extension_velocity;
+    float flight_start_elapsed;
+    float air_time;
+    float root_at_thrust;
+    float root_at_touch;
+    float push_speed_xy;
+    float stable_time;
+    float est_vz;
+    bool trigger_latched;
+} Policy_JumpState_t;
+
 typedef struct
 {
     float command[3];
@@ -22,7 +51,6 @@ typedef struct
 
 extern Policy_Info_Typedef Policy_Info;
 
-bool Policy_ReadLatestAction(float action[ACTION_DIM]);
-/* 返回当前是否处于激活的跳跃执行阶段（CROUCH/THRUST/FLIGHT/LAND），供 Comm_Task 切换本地 MIT 阻尼。 */
-bool Policy_IsJumpActive(void);
+/* Both outputs describe the same valid inference result when true is returned. */
+bool Policy_ReadLatestAction(float action[ACTION_DIM], bool *jump_active);
 #endif /* POLICY_TASK_H */

@@ -148,14 +148,14 @@
 
 /* RL deployment alignment and safety constants ---------------------------*/
 
-/* INS_Task stores Gyro/Gravity in the chassis-mounted INS frame where
- * [0]=pitch axis, [1]=roll axis, [2]=yaw axis.
- * The RL policy expects right-handed FLU:
- *   [0]=roll (+X forward), [1]=pitch (+Y left), [2]=yaw (+Z up).
- * Standard MC-02 RFU (+X right, +Y forward, +Z up) -> FLU uses +1.0f:
- *   FLU_X = +sign * INS_Y,  FLU_Y = -sign * INS_X,  FLU_Z = INS_Z.
- * Bench check: tilt nose down => body_gravity[0] > 0 and body_gyro[1] > 0.
- * If both are inverted on your chassis, flip POLICY_IMU_RFU_TO_FLU_SIGN to -1.0f. */
+/* INS_Task 将 Gyro/Gravity 存储在底盘安装的 INS 坐标系中，其中
+ * [0]=俯仰轴，[1]=横滚轴，[2]=偏航轴。
+ * RL 策略期望右手 FLU 坐标系：
+ *   [0]=横滚（+X 前），[1]=俯仰（+Y 左），[2]=偏航（+Z 上）。
+ * 标准 MC-02 RFU（+X 右、+Y 前、+Z 上）-> FLU 使用 +1.0f：
+ *   FLU_X = +sign * INS_Y,  FLU_Y = -sign * INS_X,  FLU_Z = INS_Z。
+ * 台架检查：机头下俯时 => body_gravity[0] > 0 且 body_gyro[1] > 0。
+ * 如果你的底盘上两者都反了，将 POLICY_IMU_RFU_TO_FLU_SIGN 翻转为 -1.0f。 */
 #define POLICY_IMU_RFU_TO_FLU_SIGN 1.0f
 
 /* IMU 安装偏角补偿（单位：度，右手 FLU 坐标系下对 body_gyro 与 body_gravity 同步旋转）。
@@ -191,18 +191,19 @@
 #define HIP_MIT_JUMP_LOCAL_KD 0.3f
 
 /* DT7 stick deadzone and Normal-mode command limits (matched to training). */
-#define RC_STICK_DEADZONE 15
-#define POLICY_MAX_VX_MPS 1.0f
-#define POLICY_MAX_YAW_RATE_RAD_S PI
-#define POLICY_YAW_STICK_SIGN (-1.0f) /* Right-stick right => CW (-yaw in FLU) */
+#define RC_STICK_DEADZONE 15//遥控器摇杆死区
+#define POLICY_MAX_VX_MPS 1.5f//最大线速度
+#define POLICY_MAX_YAW_RATE_RAD_S PI//最大角速度
+#define POLICY_YAW_STICK_SIGN (-1.0f)//YAW的旋转方向
+
 /* 小陀螺模式（Chassis_Spin）训练范围：平移速度 [0, 0.75] m/s，旋转角速度 [3.5, 6.28] rad/s。
  * 设正值为逆时针（+Z FLU），如需顺时针旋转将 POLICY_GYRO_YAW_RATE_RAD_S 改为负值（如 -5.0f）。 */
 #define POLICY_GYRO_MAX_SPEED_MPS 0.75f
 #define POLICY_GYRO_YAW_RATE_RAD_S 5.0f
 #define POLICY_GYRO_VIRTUAL_YAW_RATE_RAD_S PI /* 小陀螺虚拟视角（ch0）最大转向角速度 [rad/s] */
-#define POLICY_HEIGHT_MIN_M 0.20f             /* Matches BaseTaskCfg.height_range min */
-#define POLICY_HEIGHT_MAX_M 0.35f             /* Matches BaseTaskCfg.height_range max */
-#define POLICY_HEIGHT_DEFAULT_M 0.26f         /* Matches robot_v2 profile.json rest_height */
+#define POLICY_HEIGHT_MIN_M 0.15f             /* Matches BaseTaskCfg.height_range min */
+#define POLICY_HEIGHT_MAX_M 0.40f             /* Matches BaseTaskCfg.height_range max */
+#define POLICY_HEIGHT_DEFAULT_M 0.20f         /* Matches robot_v2 profile.json rest_height */
 #define POLICY_HEIGHT_STEP_M 0.005f           /* Max height delta per 20 ms tick (0.25 m/s) */
 
 /* 自动跌倒检测与恢复自动交接阈值（在 Normal 模式武装态自动运行，无需手动切模式）：

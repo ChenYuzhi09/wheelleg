@@ -28,6 +28,7 @@ const float Control_MotorSign[ACTION_DIM] = HW_MOTOR_SIGN_INIT;
 const float Control_HipZeroOffsetRad[4] = HW_HIP_ZERO_OFFSET_RAD_INIT;
 
 static bool control_torque_valid;
+static bool control_torque_jump_active;
 static TickType_t control_torque_tick;
 static SupportForceHistory_t support_history;
 
@@ -51,10 +52,11 @@ void Control_Task(void const *argument)
         Control_SupportForce_Update();
 
         float torque[ACTION_DIM] = {0};
+        bool jump_active = false;
         /* Only compute closed-loop torques while Comm_Task has armed the chassis
          * and both policy actions and all 6 motor feedbacks are fresh and fault-free. */
-        bool valid = Comm_IsPolicyArmed() &&
-                     Policy_ReadLatestAction(action) &&
+        bool valid = Comm_ReadPolicyState(NULL) &&
+                     Policy_ReadLatestAction(action, &jump_active) &&
                      Control_ReadJointFeedback(position, velocity);
         if (valid)
         {
@@ -74,6 +76,7 @@ void Control_Task(void const *argument)
         taskENTER_CRITICAL();
         memcpy(Policy_Info.torque, torque, sizeof Policy_Info.torque);
         control_torque_valid = valid;
+        control_torque_jump_active = valid && jump_active;
         control_torque_tick = xTaskGetTickCount();
         taskEXIT_CRITICAL();
         vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(CONTROL_PERIOD_MS));
@@ -113,7 +116,7 @@ bool Control_ReadJointFeedback(float position[ACTION_DIM], float velocity[ACTION
     return fresh;
 }
 
-bool Control_ReadLatestTorque(float torque[ACTION_DIM])
+bool Control_ReadLatestTorque(float torque[ACTION_DIM], bool *jump_active)
 {
     taskENTER_CRITICAL();
     const TickType_t age = xTaskGetTickCount() - control_torque_tick;
@@ -121,6 +124,7 @@ bool Control_ReadLatestTorque(float torque[ACTION_DIM])
     if (valid)
     {
         memcpy(torque, Policy_Info.torque, sizeof Policy_Info.torque);
+        *jump_active = control_torque_jump_active;
     }
     taskEXIT_CRITICAL();
     return valid;
@@ -138,32 +142,6 @@ static float Support_WrapPi(float angle)
         angle += 2.0f * PI;
     }
     return angle - PI;
-}
-
-static void Support_ApplyImuMountTrim(float vec[3])
-{
-    const float pitch_rad = POLICY_IMU_PITCH_OFFSET_DEG * DegreesToRadians;
-    const float roll_rad = POLICY_IMU_ROLL_OFFSET_DEG * DegreesToRadians;
-
-    if (pitch_rad != 0.0f)
-    {
-        const float cp = cosf(pitch_rad);
-        const float sp = sinf(pitch_rad);
-        const float x = vec[0];
-        const float z = vec[2];
-        vec[0] = cp * x + sp * z;
-        vec[2] = -sp * x + cp * z;
-    }
-
-    if (roll_rad != 0.0f)
-    {
-        const float cr = cosf(roll_rad);
-        const float sr = sinf(roll_rad);
-        const float y = vec[1];
-        const float z = vec[2];
-        vec[1] = cr * y - sr * z;
-        vec[2] = sr * y + cr * z;
-    }
 }
 
 /* 同轴五连杆正运动学与解析雅可比（L5 = 0，+x 向前，+y 向下；
@@ -344,21 +322,9 @@ static void Control_SupportForce_Update(void)
                                SUPPORT_GRAVITY_M_S2
                          : 0.0f;
 
-    /* 变换到经安装偏角补偿后的底盘 FLU 坐标系，提取俯仰角（低头为正）与俯仰角速度。 */
-    float body_gyro[3] = {
-        POLICY_IMU_RFU_TO_FLU_SIGN * ins_gyro[1],
-        -POLICY_IMU_RFU_TO_FLU_SIGN * ins_gyro[0],
-        ins_gyro[2],
-    };
-    float body_gravity[3] = {
-        POLICY_IMU_RFU_TO_FLU_SIGN * ins_gravity[1],
-        -POLICY_IMU_RFU_TO_FLU_SIGN * ins_gravity[0],
-        ins_gravity[2],
-    };
-    Support_ApplyImuMountTrim(body_gyro);
-    Support_ApplyImuMountTrim(body_gravity);
-    const float body_pitch = imu_ok ? atan2f(body_gravity[0], -body_gravity[2]) : 0.0f;
-    const float body_pitch_rate = imu_ok ? body_gyro[1] : 0.0f;
+    /* Read chassis pitch (nose-down positive) and pitch rate from FLU vectors. */
+    const float body_pitch = imu_ok ? atan2f(ins_gravity[0], -ins_gravity[2]) : 0.0f;
+    const float body_pitch_rate = imu_ok ? ins_gyro[1] : 0.0f;
 
     Control_SupportForce_Typedef out;
     taskENTER_CRITICAL();
