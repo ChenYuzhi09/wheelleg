@@ -398,7 +398,7 @@ static void Policy_Jump_LandingReach(float *reach_out, float *reach_rate_out)
     const float elapsed = policy_jump.age +
                           ((policy_jump.phase == Jump_Flight) ? policy_jump.flight_start_elapsed : 0.0f);
     const float flight_age = fmaxf(0.0f, elapsed - policy_jump.extension_elapsed);
-    const float nominal = fmaxf(2.0f * policy_jump.extension_velocity / POLICY_JUMP_GRAVITY_M_S2,
+    const float nominal = fmaxf(2.0f * policy_jump.extension_velocity / GravityAccel,
                                 POLICY_JUMP_MIN_FLIGHT_REF_S);
     const float start = nominal - POLICY_JUMP_LANDING_REACH_S;
     const float u = clamp((flight_age - start) / POLICY_JUMP_LANDING_REACH_S, 0.0f, 1.0f);

@@ -2,7 +2,7 @@
   ******************************************************************************
   * @file    rl_policy.c
   * @author  AST Embedded Analytics Research Platform
-  * @date    2026-12-06T20:18:42+0800
+  * @date    2026-12-11T22:30:55+0800
   * @brief   AI Tool Automatic Code Generator for Embedded NN computing
   ******************************************************************************
   * @attention
@@ -35,14 +35,14 @@
 #define AI_NET_OBJ_INSTANCE g_rl_policy
  
 #undef AI_RL_POLICY_MODEL_SIGNATURE
-#define AI_RL_POLICY_MODEL_SIGNATURE     "0x7a4198c5e53508e6f62b696e04bda199"
+#define AI_RL_POLICY_MODEL_SIGNATURE     "0x2c29f6142abd44d8cd156c5e991adceb"
 
 #ifndef AI_TOOLS_REVISION_ID
 #define AI_TOOLS_REVISION_ID     ""
 #endif
 
 #undef AI_TOOLS_DATE_TIME
-#define AI_TOOLS_DATE_TIME   "2026-12-06T20:18:42+0800"
+#define AI_TOOLS_DATE_TIME   "2026-12-11T22:30:55+0800"
 
 #undef AI_TOOLS_COMPILE_TIME
 #define AI_TOOLS_COMPILE_TIME    __DATE__ " " __TIME__
@@ -397,7 +397,7 @@ AI_NETWORK_OBJ_DECLARE(
     896, NULL, NULL),
   AI_TENSOR_LIST_IO_OBJ_INIT(AI_FLAG_NONE, AI_RL_POLICY_IN_NUM, &observation_output),
   AI_TENSOR_LIST_IO_OBJ_INIT(AI_FLAG_NONE, AI_RL_POLICY_OUT_NUM, &action_output),
-  &_0_Gemm_output_0_layer, 0x8cb621e0, NULL)
+  &_0_Gemm_output_0_layer, 0x17c02a2d, NULL)
 
 #else
 
@@ -417,7 +417,7 @@ AI_NETWORK_OBJ_DECLARE(
   ),
   AI_TENSOR_LIST_IO_OBJ_INIT(AI_FLAG_NONE, AI_RL_POLICY_IN_NUM, &observation_output),
   AI_TENSOR_LIST_IO_OBJ_INIT(AI_FLAG_NONE, AI_RL_POLICY_OUT_NUM, &action_output),
-  &_0_Gemm_output_0_layer, 0x8cb621e0, NULL)
+  &_0_Gemm_output_0_layer, 0x17c02a2d, NULL)
 
 #endif	/*(AI_TOOLS_API_VERSION < AI_TOOLS_API_VERSION_1_5)*/
 
@@ -538,7 +538,7 @@ ai_bool ai_rl_policy_get_info(
       .params            = AI_STRUCT_INIT,
       .activations       = AI_STRUCT_INIT,
       .n_nodes           = 0,
-      .signature         = 0x8cb621e0,
+      .signature         = 0x17c02a2d,
     };
 
     if (!ai_platform_api_get_network_report(network, &r)) return false;
@@ -586,7 +586,7 @@ ai_bool ai_rl_policy_get_report(
       .map_weights       = AI_STRUCT_INIT,
       .map_activations   = AI_STRUCT_INIT,
       .n_nodes           = 0,
-      .signature         = 0x8cb621e0,
+      .signature         = 0x17c02a2d,
     };
 
     if (!ai_platform_api_get_network_report(network, &r)) return false;

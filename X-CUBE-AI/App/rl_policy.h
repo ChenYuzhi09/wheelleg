@@ -2,7 +2,7 @@
   ******************************************************************************
   * @file    rl_policy.h
   * @author  AST Embedded Analytics Research Platform
-  * @date    2026-12-06T20:18:42+0800
+  * @date    2026-12-11T22:30:55+0800
   * @brief   AI Tool Automatic Code Generator for Embedded NN computing
   ******************************************************************************
   * @attention
@@ -23,7 +23,7 @@
 
 /******************************************************************************/
 #define AI_RL_POLICY_MODEL_NAME          "rl_policy"
-#define AI_RL_POLICY_ORIGIN_MODEL_NAME   "policy_student"
+#define AI_RL_POLICY_ORIGIN_MODEL_NAME   "policy"
 
 /******************************************************************************/
 #define AI_RL_POLICY_ACTIVATIONS_ALIGNMENT   (4)

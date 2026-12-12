@@ -24,6 +24,28 @@
 
 Detect_Info_Typedef Detect_Info;
 
+static void Detect_Fall_Update(float dt_s);
+bool Detect_IsFallen(void);
+
+void Detect_Task(void const *argument)
+{
+    /* USER CODE BEGIN Detect_Task */
+    (void)argument;
+    memset(&Detect_Info, 0, sizeof(Detect_Info));
+    TickType_t last_wake = xTaskGetTickCount();
+    const float dt_s = (float)DETECT_PERIOD_MS * 0.001f;
+
+    /* Infinite loop */
+    for (;;)
+    {
+      Remote_Message_Moniter(&remote_ctrl);
+      Detect_Fall_Update(dt_s);
+
+      vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(DETECT_PERIOD_MS));
+    }
+    /* USER CODE END Detect_Task */
+}
+
 static void Detect_Fall_Update(float dt_s)
 {
     static float confirm_s = 0.0f;
@@ -85,23 +107,4 @@ bool Detect_IsFallen(void)
     const bool fallen = Detect_Info.fallen;
     taskEXIT_CRITICAL();
     return fallen;
-}
-
-void Detect_Task(void const* argument)
-{
-    /* USER CODE BEGIN Detect_Task */
-    (void)argument;
-    memset(&Detect_Info, 0, sizeof(Detect_Info));
-    TickType_t last_wake = xTaskGetTickCount();
-    const float dt_s = (float)DETECT_PERIOD_MS * 0.001f;
-
-    /* Infinite loop */
-    for (;;)
-    {
-      Remote_Message_Moniter(&remote_ctrl);
-      Detect_Fall_Update(dt_s);
-
-      vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(DETECT_PERIOD_MS));
-    }
-    /* USER CODE END Detect_Task */
 }
