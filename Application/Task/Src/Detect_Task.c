@@ -48,8 +48,7 @@ void Detect_Task(void const *argument)
 
 static void Detect_Fall_Update(float dt_s)
 {
-    static float confirm_s = 0.0f;
-    static bool fallen = false;
+    static FallGuard guard;
     float ins_gravity[3];
 
     taskENTER_CRITICAL();
@@ -61,6 +60,7 @@ static void Detect_Fall_Update(float dt_s)
                           ins_gravity[2] * ins_gravity[2];
     if (!isfinite(norm_sq) || norm_sq < 0.5f || norm_sq > 1.5f)
     {
+        FallGuard_Update(&guard, NAN, NAN, dt_s);
         return;
     }
 
@@ -68,36 +68,12 @@ static void Detect_Fall_Update(float dt_s)
     VAL_LIMIT(cos_tilt, -1.0f, 1.0f);
     const float tilt_deg = acosf(cos_tilt) * RadiansToDegrees;
 
-    if (!fallen)
-    {
-        if (tilt_deg >= POLICY_FALL_DETECT_TILT_DEG)
-        {
-            confirm_s += dt_s;
-            if (confirm_s >= POLICY_FALL_CONFIRM_S - 1.0e-5f)
-            {
-                confirm_s = POLICY_FALL_CONFIRM_S;
-                fallen = true;
-            }
-        }
-        else
-        {
-            confirm_s = 0.0f;
-        }
-    }
-    else
-    {
-        const float clear_deg = POLICY_FALL_DETECT_TILT_DEG;
-        if (tilt_deg <= clear_deg)
-        {
-            fallen = false;
-            confirm_s = 0.0f;
-        }
-    }
+    FallGuard_Update(&guard, tilt_deg, ins_gravity[1] / sqrtf(norm_sq), dt_s);
 
     taskENTER_CRITICAL();
     Detect_Info.tilt_deg = tilt_deg;
-    Detect_Info.fall_confirm_s = confirm_s;
-    Detect_Info.fallen = fallen;
+    Detect_Info.fall_confirm_s = guard.tilted_s;
+    Detect_Info.fallen = guard.fallen;
     taskEXIT_CRITICAL();
 }
 

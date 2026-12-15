@@ -115,6 +115,10 @@ static inline void policy_observation(
             : 0.0f;
     }
     memcpy(obs + NORMAL_FLAG_IDX, tail, 7 * sizeof(float));
+#if JUMP_ROUTE_COMMAND_VX
+    if (tail[4] > 0.5f && fabsf(tail[0])+fabsf(tail[1])+fabsf(tail[2])+fabsf(tail[3]) < .5f)
+        obs[JUMP_ROUTE_VX_IDX] = clamp(command[0], -CMD_LIMIT, CMD_LIMIT);
+#endif
 }
 
 /* Nominal controller, evaluated at the motor-loop rate with fresh measurements. */

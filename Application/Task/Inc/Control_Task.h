@@ -116,7 +116,7 @@ extern Control_SupportForce_Typedef Control_SupportForce;
 
 bool Control_ReadJointFeedback(float position[ACTION_DIM], float velocity[ACTION_DIM]);
 /* Both outputs describe the same valid control result when true is returned. */
-bool Control_ReadLatestTorque(float torque[ACTION_DIM], bool *jump_active);
+bool Control_ReadLatestTorque(float torque[ACTION_DIM], float *hip_kd);
 /* 原子读取双轮法向支持力估计 [N] 与离地标志；双侧均有效时返回 true（airborne 可传 NULL）。 */
 bool Control_ReadSupportForce(float wheel_force[2], uint8_t airborne[2]);
 /* 原子读取恢复模式所需的双轮法向支持力 [N] 与估计机体质心高度 [m]；双侧均有效时返回 true。 */
@@ -124,4 +124,84 @@ bool Control_ReadRecoveryFeedback(float wheel_force[2], float *base_height_m);
 /* 原子读取跳跃状态机所需的支持力、虚拟腿几何与竖直加速度；双侧均有效时返回 true。 */
 bool Control_ReadJumpFeedback(Control_JumpFeedback_t *feedback);
 
+#include "Config.h"
+
+/* Integrate path length at the motor rate. A discontinuity is a fault, never
+ * a new 2*pi position error. Comm_Task re-arms only after returning to OFF. */
+typedef struct {
+    float rotation, age, elapsed, last_q[4], travel[4];
+    bool started, stopped;
+} RecoveryMotion;
+
+static inline bool RecoveryMotion_Update(RecoveryMotion *s, const float q[6],
+                                         const float v[6], const float gyro[3], float dt)
+{
+    const float rate = sqrtf(gyro[0]*gyro[0] + gyro[1]*gyro[1] + gyro[2]*gyro[2]);
+    s->rotation += rate * dt;
+    s->age += dt;
+    s->elapsed += dt;
+    if (!isfinite(s->rotation) || s->rotation + rate * CONTROL_PERIOD_S >= PI ||
+        s->elapsed >= RECOVER_TIMEOUT_S) s->stopped = true;
+    for (int i = 0; i < 4; ++i) {
+        const float delta = s->started ? fabsf(q[i] - s->last_q[i]) : 0;
+        s->last_q[i] = q[i];
+        s->travel[i] += delta;
+        if (!isfinite(q[i]) || !isfinite(v[i]) || delta > PI ||
+            s->travel[i] >= 2*PI || fabsf(v[i]) >= RECOVER_SPEED_RAD_S)
+            s->stopped = true;
+    }
+    s->started = true;
+    return !s->stopped;
+}
+
+typedef struct {
+    float torque[4], kd, blend;
+    bool initialized, recovering;
+} HipHandover;
+
+static inline float HipHandover_Update(HipHandover *s, float tau[6], const float v[6],
+                                      bool valid, bool jump, bool recover, float dt)
+{
+    if (!valid) {
+        *s = (HipHandover){0};
+        memset(tau, 0, 6 * sizeof(float));
+        return 0;
+    }
+    const float desired = jump ? HIP_MIT_JUMP_LOCAL_KD : HIP_MIT_LOCAL_KD;
+    if (s->initialized && s->recovering != recover) s->blend = HIP_RECOVER_BLEND_S;
+    if (!s->initialized) s->kd = desired;
+    s->initialized = true;
+    s->recovering = recover;
+    const float step = fabsf(HIP_MIT_LOCAL_KD-HIP_MIT_JUMP_LOCAL_KD)*dt/HIP_RECOVER_BLEND_S;
+    s->kd = s->blend > 0 ? s->kd + fminf(step, fmaxf(-step, desired-s->kd)) : desired;
+    for (int i = 0; i < 4; ++i) {
+        if (s->blend > 0) {
+            const float slew = HIP_RECOVER_SLEW_NM_S*dt;
+            tau[i] = s->torque[i] + fminf(slew, fmaxf(-slew, tau[i]-s->torque[i]));
+        }
+        if (fabsf(v[i]) >= HIP_NO_LOAD_SPEED_RAD_S && tau[i]*v[i] > 0) tau[i] = 0;
+        s->torque[i] = tau[i];
+    }
+    s->blend = fmaxf(0, s->blend-dt);
+    return s->kd;
+}
+
+static inline void Recovery_LimitTorque(HipHandover *s, float tau[6], const float v[6], float age)
+{
+    const float ramp = fminf(1, age / RECOVER_RAMP_S);
+    const float cap = RECOVER_HIP_TORQUE;
+    for (int i = 0; i < 4; ++i) {
+        const float hi = RECOVER_SPEED_GAIN * (RECOVER_BRAKE_RAD_S - v[i]);
+        const float lo = -RECOVER_SPEED_GAIN * (RECOVER_BRAKE_RAD_S + v[i]);
+        /* Waiting: viscous damping only. Account for the KD already sent over CAN. */
+        const float brake = -fmaxf(0, RECOVER_SPEED_GAIN - s->kd) * v[i];
+        const float request = ramp * fmaxf(lo, fminf(hi, tau[i])) + (1-ramp)*brake;
+        /* Bound both feedforward and the estimate including local MIT damping. */
+        const float damping = s->kd * v[i];
+        tau[i] = fmaxf(-cap + fmaxf(0, damping), fminf(cap + fminf(0, damping), request));
+        s->torque[i] = tau[i];
+    }
+    tau[4] *= ramp;
+    tau[5] *= ramp;
+}
 #endif // CONTROL_TASK_H

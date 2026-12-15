@@ -53,11 +53,11 @@ void Comm_Task(void const *argument)
   for (;;)
   {
     float torque[ACTION_DIM];
-    bool jump_active = false;
+    float hip_kd = 0.0f;
     bool online = false;
     const Chassis_Mode_e requested_mode = Comm_ReadRequestedMode(&online);
     const bool drive_requested = requested_mode != Chassis_Off;
-    const bool torque_valid = drive_requested && Control_ReadLatestTorque(torque, &jump_active);
+    const bool torque_valid = drive_requested && Control_ReadLatestTorque(torque, &hip_kd);
     const bool waiting_for_feedback = motor_state == COMM_MOTORS_STARTING && xTaskGetTickCount() - hips_started < pdMS_TO_TICKS(MOTOR_START_TIMEOUT_MS);
 
     /* Clear fault/disconnect re-arm latch only after RC is online and switch returns to OFF. */
@@ -93,7 +93,6 @@ void Comm_Task(void const *argument)
        * seamlessly without re-sending Motor_Enable or interrupting CAN torque frames. */
       motor_state = COMM_MOTORS_ACTIVE;
       Comm_SetPolicyState(true, requested_mode);
-      const float hip_kd = jump_active ? HIP_MIT_JUMP_LOCAL_KD : HIP_MIT_LOCAL_KD;
       CAN_Send_Msg(torque, hip_kd);
     }
     else if (drive_requested && waiting_for_feedback)

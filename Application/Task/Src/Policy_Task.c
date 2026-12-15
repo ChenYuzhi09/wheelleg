@@ -10,17 +10,21 @@
 #include "INS_Task.h"
 #include "motor.h"
 #include <string.h>
-#include "Config.h"
 
 static float previous_action[ACTION_DIM] = {0};
 static bool policy_action_valid;
 static TickType_t policy_action_tick;
 static recovery_state policy_recovery_state;
-static float policy_crouch_stable_s;
+static RecoveryGuard recovery_guard;
+static bool recovery_waiting;
+static float quiet_seconds;
+static float handover_remaining_s;
 static bool policy_gyro_ref_valid;
 static float policy_gyro_ref_yaw;
 static Policy_JumpState_t policy_jump;
-static bool policy_action_jump_active;
+static JumpCourse jump_course;
+static float policy_yaw;
+static bool policy_action_jump_active, policy_action_recovering, policy_action_waiting;
 static Chassis_Mode_e policy_last_mode = Chassis_Off;
 
 typedef struct
@@ -82,9 +86,9 @@ void Policy_Task(void const *argument)
         const Chassis_Mode_e active_mode = armed ? comm_mode : Chassis_Off;
 
         /* 先刷新最新 IMU 重力、偏航角与关节反馈。
-         * 处于恢复态时不积分遥控指令（保持速度=0、高度=0.26 m）；
+         * 处于恢复态时不积分遥控指令（保持速度=0、高度=0.20 m）；
          * 处于 Chassis_Spin（小陀螺）且未恢复时，按进入小陀螺时刻的朝向作为平移参考系；
-         * 处于 Chassis_Jump（跳跃）且未恢复时，空闲行走固定腿长 0.25 m 并由 ch4 触发跳跃。 */
+         * 处于 Chassis_Jump（跳跃）且未恢复时，空闲行走固定腿长 0.22 m 并由 ch4 触发跳跃。 */
         const bool gyro_active = armed && !policy_recovery_state.active && (active_mode == Chassis_Spin);
         const bool jump_active = armed && !policy_recovery_state.active && (active_mode == Chassis_Jump);
         if (!gyro_active)
@@ -93,6 +97,7 @@ void Policy_Task(void const *argument)
         }
         if (!jump_active)
         {
+            jump_course = (JumpCourse){0};
             Policy_Jump_Reset(false, false);
             Policy_Info.jump_phase = (uint8_t)Jump_Idle;
         }
@@ -108,18 +113,29 @@ void Policy_Task(void const *argument)
         {
             /* 1. 从 Detect_Task 读取跌倒检测结果（以及预留的手动 Chassis_Recover 入口）：
              *    - 无论在 Normal、小陀螺还是跳跃模式下跌倒，Detect_IsFallen() 均置 true，
-             *      此处直接无缝切入 Recover（不清空 previous_action，无力矩跳变）。 */
+             *      此处直接无缝切入 Recover（清除跨模式动作历史，控制环渐入）。 */
+            if (!policy_recovery_state.active && handover_remaining_s > 0.0f)
+            {
+                const float gain = Recovery_CommandGain(&handover_remaining_s, CONTROL_PERIOD_S);
+                for (int i = 0; i < 3; ++i) Policy_Info.command[i] *= gain;
+                gyro_cmd.speed *= gain;
+            }
             if (!policy_recovery_state.active)
             {
                 const bool manual_enter = (active_mode == Chassis_Recover) && (policy_last_mode != Chassis_Recover);
                 if (manual_enter || Detect_IsFallen())
                 {
+                    jump_course = (JumpCourse){0};
+                    memset(previous_action, 0, sizeof previous_action);
                     recovery_begin(&policy_recovery_state);
-                    policy_crouch_stable_s = 0.0f;
+                    recovery_waiting = Policy_Info.body_gravity[2] > .5f;
+                    quiet_seconds = 0;
+                    recovery_guard = (RecoveryGuard){0};
+                    handover_remaining_s = 0.0f;
                     policy_gyro_ref_valid = false;
                     Policy_Jump_Reset(false, false);
                     Policy_Info.jump_phase = (uint8_t)Jump_Idle;
-                    /* 切入 Recover 当帧即清零速度并回归标称高度 0.26 m，与训练约定一致。 */
+                    /* 切入 Recover 当帧即清零速度并回归标称高度 0.20 m，与训练约定一致。 */
                     Policy_Info.command[0] = 0.0f;
                     Policy_Info.command[1] = 0.0f;
                     Policy_Info.command[2] = 0.0f;
@@ -129,9 +145,9 @@ void Policy_Task(void const *argument)
 
             /* 2. 生成当前周期的策略尾标 tail[7]：
              *    - 恢复中调用 recovery_tail()（基于双轮支持力估计与 5 s 稳定判据自动交回 Normal）；
-             *    - 若前趴/翻倒翻正后稳定在低蹲姿（<=35°、双轮着地、速度平稳满 2.0 s），也自动交回 Normal；
+             *    - 直立稳定时快速交接，低蹲姿保留较长确认时间；
              *    - 小陀螺模式（Chassis_Spin）调用 gyro_tail()，支持原地旋转与旋转平移；
-             *    - 跳跃模式（Chassis_Jump）平时以固定高度 0.25 m 运行 normal_tail()，
+             *    - 跳跃模式（Chassis_Jump）平时以固定高度 0.22 m 运行 normal_tail()，
              *      ch4 拨轮上升沿触发后进入 5 阶段跳跃状态机并调用 jump_tail()；
              *    - 其余激活态使用 normal_tail()。 */
             float tail[7];
@@ -147,6 +163,18 @@ void Policy_Task(void const *argument)
                 const float gz = Policy_Info.body_gyro[2];
                 const float angular_speed = sqrtf(gx * gx + gy * gy + gz * gz);
 
+                /* An IMU quiet interval rejects free fall; it cannot prove base contact. */
+                if (recovery_waiting) {
+                    float acc[3];
+                    taskENTER_CRITICAL();
+                    memcpy(acc, INS_Info.Accel, sizeof acc);
+                    taskEXIT_CRITICAL();
+                    const float norm = sqrtf(acc[0]*acc[0]+acc[1]*acc[1]+acc[2]*acc[2]);
+                    const bool quiet = angular_speed <= RECOVER_STABLE_ANGULAR_SPEED &&
+                                       fabsf(norm - GravityAccel) < .15f * GravityAccel;
+                    quiet_seconds = quiet ? quiet_seconds + CONTROL_PERIOD_S : 0;
+                    recovery_waiting = quiet_seconds < .06f && Policy_Info.body_gravity[2] > 0;
+                }
                 recovery_tail(&policy_recovery_state, tail, CONTROL_PERIOD_S,
                               Policy_Info.body_gravity[2], wheel_force,
                               height_error, speed, angular_speed);
@@ -156,36 +184,30 @@ void Policy_Task(void const *argument)
                     const bool wheels_on_ground = support_ok &&
                                                   wheel_force[0] > WHEEL_CONTACT_THRESHOLD &&
                                                   wheel_force[1] > WHEEL_CONTACT_THRESHOLD;
-                    const bool crouch_stable =
-                        wheels_on_ground &&
-                        (-Policy_Info.body_gravity[2]) >= cosf(POLICY_RECOVER_CROUCH_TILT_DEG * DegreesToRadians) &&
-                        speed <= POLICY_RECOVER_CROUCH_SPEED_MPS &&
-                        angular_speed <= RECOVER_STABLE_ANGULAR_SPEED;
-                    policy_crouch_stable_s = crouch_stable ? (policy_crouch_stable_s + CONTROL_PERIOD_S) : 0.0f;
-                    if (policy_crouch_stable_s >= POLICY_RECOVER_CROUCH_CONFIRM_S - 1.0e-5f)
+                    if (RecoveryGuard_Update(&recovery_guard, wheels_on_ground,
+                                             Policy_Info.body_gravity[2],
+                                             Policy_Info.joint_vel[4] * WHEEL_RADIUS_M,
+                                             Policy_Info.joint_vel[5] * WHEEL_RADIUS_M,
+                                             angular_speed, CONTROL_PERIOD_S))
                     {
                         policy_recovery_state.active = false;
                         policy_recovery_state.stable_seconds = 0.0f;
-                        policy_crouch_stable_s = 0.0f;
                         normal_tail(tail);
                     }
                 }
-                else
+                if (!policy_recovery_state.active)
                 {
-                    policy_crouch_stable_s = 0.0f;
+                    handover_remaining_s = POLICY_RECOVER_RAMP_S;
                 }
             }
             else if (gyro_active)
             {
-                policy_crouch_stable_s = 0.0f;
                 gyro_tail(tail, gyro_cmd.speed, gyro_cmd.heading, gyro_cmd.yaw);
             }
             else if (jump_active)
             {
-                policy_crouch_stable_s = 0.0f;
-
                 /* 首次切入 Chassis_Jump 时，若拨轮 ch4 尚未回中则先锁存，防止切模式瞬间误起跳。 */
-                if (policy_last_mode != Chassis_Jump)
+                if (policy_last_mode != Chassis_Jump || handover_remaining_s > 0.0f)
                 {
                     Policy_Jump_Reset(false, fabsf(jump_trigger) >= POLICY_JUMP_TRIGGER_RELEASE);
                 }
@@ -210,6 +232,7 @@ void Policy_Task(void const *argument)
                                                    Policy_Info.body_gravity[2],
                                                    Policy_Info.height_target_m))
                         {
+                            JumpCourse_Begin(&jump_course, policy_yaw, Policy_Info.command[2]);
                             policy_jump.trigger_latched = true;
                         }
                     }
@@ -223,14 +246,16 @@ void Policy_Task(void const *argument)
                                      Policy_Info.body_gravity[2], wheel_speed_mps);
                     if (policy_jump.phase == Jump_Idle)
                     {
-                        /* 刚着陆收尾回到空闲行走，立即将高度目标复位到固定起跳站立高度 0.25 m。 */
+                        /* 刚着陆收尾回到空闲行走，立即将高度目标复位到固定起跳站立高度 0.22 m。 */
                         Policy_Info.height_target_m = POLICY_JUMP_STAND_HEIGHT_M;
                     }
                 }
 
+                JumpCourse_Command(&jump_course, policy_jump.phase, policy_yaw, Policy_Info.command);
                 if (policy_jump.phase != Jump_Idle)
                 {
                     Policy_Info.height_target_m = Policy_Jump_HeightTarget();
+                    /* Teacher sequence_only sets scaled clearance to zero. */
                     jump_tail(tail, 0.0f, Policy_Jump_StateTime());
                     jump_action = true;
                 }
@@ -242,7 +267,6 @@ void Policy_Task(void const *argument)
             }
             else
             {
-                policy_crouch_stable_s = 0.0f;
                 normal_tail(tail);
             }
 
@@ -268,6 +292,8 @@ void Policy_Task(void const *argument)
         taskENTER_CRITICAL();
         policy_action_valid = run_policy && status == CUBE_AI_OK;
         policy_action_jump_active = policy_action_valid && jump_action;
+        policy_action_waiting = policy_action_valid && policy_recovery_state.active && recovery_waiting;
+        policy_action_recovering = policy_action_valid && policy_recovery_state.active;
         if (policy_action_valid)
         {
             memcpy(Policy_Info.action, action, sizeof Policy_Info.action);
@@ -295,13 +321,16 @@ static void Policy_ResetRuntimeState(void)
     memset(previous_action, 0, sizeof previous_action);
     memset(Policy_Info.previous_action, 0, sizeof Policy_Info.previous_action);
     memset(Policy_Info.command, 0, sizeof Policy_Info.command);
+    recovery_waiting = false;
     policy_recovery_state.active = false;
     policy_recovery_state.stable_seconds = 0.0f;
-    policy_crouch_stable_s = 0.0f;
+    recovery_guard = (RecoveryGuard){0};
+    handover_remaining_s = 0.0f;
     policy_gyro_ref_valid = false;
     policy_gyro_ref_yaw = 0.0f;
     Policy_Jump_Reset(false, false);
     Policy_Info.jump_phase = (uint8_t)Jump_Idle;
+    jump_course = (JumpCourse){0};
     policy_last_mode = Chassis_Off;
     /* 与 Policy_Observation_Update() 未使能分支保持一致，默认回到标称站立高度 (0.20 m)。 */
     Policy_Info.height_target_m = POLICY_HEIGHT_DEFAULT_M;
@@ -323,7 +352,7 @@ static float Policy_NormalizeStick(int16_t raw)
 }
 
 /* 读取最新策略动作（闭环力矩指令），若返回 true 则 action[ACTION_DIM] 已更新且有效。 */
-bool Policy_ReadLatestAction(float action[ACTION_DIM], bool *jump_active)
+bool Policy_ReadLatestAction(float action[ACTION_DIM], bool *jump_active, bool *recovering, bool *waiting)
 {
     taskENTER_CRITICAL();
     const TickType_t age = xTaskGetTickCount() - policy_action_tick;
@@ -332,6 +361,8 @@ bool Policy_ReadLatestAction(float action[ACTION_DIM], bool *jump_active)
     {
         memcpy(action, Policy_Info.action, sizeof Policy_Info.action);
         *jump_active = policy_action_jump_active;
+        *recovering = policy_action_recovering;
+        *waiting = policy_action_waiting;
     }
     taskEXIT_CRITICAL();
     return valid;
@@ -382,7 +413,7 @@ static bool Policy_Jump_TryTrigger(const Control_JumpFeedback_t *fb, bool fb_val
     {
         return false;
     }
-    /* 等待切模式后的高度平滑过渡到达 0.25 m 附近后再允许起跳。 */
+    /* 等待切模式后的高度平滑过渡到达 0.22 m 附近后再允许起跳。 */
     if (fabsf(current_height_target - POLICY_JUMP_STAND_HEIGHT_M) > 0.025f)
     {
         return false;
@@ -465,7 +496,7 @@ static float Policy_Jump_HeightTarget(void)
 static float Policy_Jump_StateTime(void)
 {
     static const float phase_durations[5] = {
-        1.5f,
+        3.2f,
         POLICY_JUMP_CROUCH_TOTAL_S,
         POLICY_JUMP_THRUST_TIMEOUT_S,
         POLICY_JUMP_FLIGHT_TIMEOUT_S,
@@ -544,7 +575,7 @@ static void Policy_Jump_Step(float dt, const Control_JumpFeedback_t *fb, bool fb
             policy_jump.extension_velocity = clamp(vz_now, 1.2f, 3.2f);
         }
 
-        /* 离地确认：双轮支持力均低于 20 N 且机体竖直加速度跌入自由落体区（< -4 m/s^2）。 */
+        /* 离地确认：双轮支持力均低于 5 N 且机体竖直加速度跌入自由落体区（< -4 m/s^2）。 */
         const bool airborne = fb_valid && !any_contact && (body_az < POLICY_JUMP_AIRBORNE_AZ_MAX_M_S2);
         policy_jump.air_time = airborne ? (policy_jump.air_time + dt) : 0.0f;
         if (policy_jump.launched && policy_jump.air_time >= POLICY_JUMP_AIRBORNE_CONFIRM_S - 1.0e-5f)
@@ -587,7 +618,7 @@ static void Policy_Jump_Step(float dt, const Control_JumpFeedback_t *fb, bool fb
             policy_jump.extension_velocity = clamp(policy_jump.est_vz, 1.2f, 3.2f);
         }
 
-        /* 着陆确认：支持力超过 20 N 且竖直加速度跳出自由落体区（> -3 m/s^2），或单轮冲击超过 80 N。 */
+        /* 着陆确认：支持力超过 5 N 且竖直加速度跳出自由落体区（> -3 m/s^2），或单轮冲击超过 80 N。 */
         const bool touched = fb_valid &&
                              ((any_contact && body_az > POLICY_JUMP_TOUCHDOWN_AZ_MIN_M_S2) ||
                               (max_force > POLICY_JUMP_TOUCHDOWN_FORCE_OVERRIDE_N));
@@ -613,11 +644,11 @@ static void Policy_Jump_Step(float dt, const Control_JumpFeedback_t *fb, bool fb
     {
         const bool settled = both_contact &&
                              tilt_ok &&
-                             fabsf(base_h - POLICY_JUMP_STAND_HEIGHT_M) < 0.045f &&
-                             fabsf(leg_vz) < 0.18f &&
+                             fabsf(base_h - POLICY_JUMP_STAND_HEIGHT_M) < 0.04f &&
+                             fabsf(leg_vz) < 0.12f &&
                              age >= (POLICY_JUMP_LANDING_TUCK_HOLD_S + POLICY_JUMP_SETTLE_S * 0.7f);
         policy_jump.stable_time = settled ? (policy_jump.stable_time + dt) : 0.0f;
-        if (policy_jump.stable_time >= 0.10f - 1.0e-5f || age >= POLICY_JUMP_LANDING_TIMEOUT_S - 1.0e-5f)
+        if (policy_jump.stable_time >= 0.06f - 1e-5f - 1.0e-5f || age >= POLICY_JUMP_LANDING_TIMEOUT_S - 1.0e-5f)
         {
             Policy_Jump_Reset(true, policy_jump.trigger_latched);
             return;
@@ -649,6 +680,7 @@ static bool Policy_Observation_Update(bool integrate_commands, bool gyro_mode, b
     ins_yaw_rad = INS_Info.Yaw_Angle * DegreesToRadians;
     taskEXIT_CRITICAL();
 
+    policy_yaw = ins_yaw_rad;
     const float ch4_norm = Policy_NormalizeStick(ch4);
     if (jump_trigger_out != NULL)
     {
@@ -716,7 +748,7 @@ static bool Policy_Observation_Update(bool integrate_commands, bool gyro_mode, b
     {
         /* 跳跃模式（Chassis_Jump）：
          *   - 前进/后退与转向同普通模式，支持原地起跳与行进间起跳；
-         *   - 空闲行走阶段忽略 ch4 调高，平滑收敛并锁定在起跳标称高度 0.25 m（ch4 专用于触发起跳）。 */
+         *   - 空闲行走阶段忽略 ch4 调高，平滑收敛并锁定在起跳标称高度 0.22 m（ch4 专用于触发起跳）。 */
         Policy_Info.command[0] = Policy_NormalizeStick(ch3) * POLICY_MAX_VX_MPS;
         Policy_Info.command[1] = 0.0f;
         Policy_Info.command[2] = POLICY_YAW_STICK_SIGN * Policy_NormalizeStick(ch0) * POLICY_MAX_YAW_RATE_RAD_S;
@@ -765,6 +797,10 @@ static CubeAi_Status RunPolicy(
                        body_gyro, body_gravity,
                        joint_pos, joint_vel, previous_action, NULL, tail);
 
+    if (policy_recovery_state.active && recovery_waiting) {
+        memset(action, 0, sizeof(float) * ACTION_DIM);
+        return CUBE_AI_OK;
+    }
     const CubeAi_Input input[] = {{observation, sizeof observation}};
     const CubeAi_Output output[] = {{action, ACTION_DIM * sizeof(float)}};
     CubeAi_Status status = CubeAi_Run(input, 1, output, 1);
@@ -778,8 +814,20 @@ static CubeAi_Status RunPolicy(
                 return CUBE_AI_RUNTIME_ERROR;
             }
         }
+        if (policy_jump.phase != Jump_Idle && jump_course.straight)
+        {
+            if (!isfinite(policy_yaw) || !isfinite(body_gyro[2])) return CUBE_AI_RUNTIME_ERROR;
+            JumpCourse_Action(&jump_course, policy_jump.phase, policy_yaw, body_gyro[2], command[0], action);
+        }
+        if (policy_recovery_state.active)
+        {
+            for (size_t i = 0; i < ACTION_DIM; ++i)
+            {
+                const float limit = i < 4 ? RECOVER_HIP_ACTION : RECOVER_WHEEL_ACTION;
+                action[i] = clamp(action[i], -limit, limit);
+            }
+        }
         memcpy(previous_action, action, sizeof previous_action);
-        memcpy(Policy_Info.previous_action, previous_action, sizeof Policy_Info.previous_action);
     }
     return status;
 }

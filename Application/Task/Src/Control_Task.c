@@ -28,7 +28,7 @@ const float Control_MotorSign[ACTION_DIM] = HW_MOTOR_SIGN_INIT;
 const float Control_HipZeroOffsetRad[4] = HW_HIP_ZERO_OFFSET_RAD_INIT;
 
 static bool control_torque_valid;
-static bool control_torque_jump_active;
+static float control_hip_kd;
 static TickType_t control_torque_tick;
 static SupportForceHistory_t support_history;
 
@@ -42,7 +42,10 @@ void Control_Task(void const *argument)
     (void)argument;
     Control_SupportForce_Init();
     TickType_t last_wake = xTaskGetTickCount();
+    TickType_t previous_tick = last_wake;
     float action[ACTION_DIM];
+    HipHandover handover = {0};
+    RecoveryMotion motion = {0};
     float position[ACTION_DIM];
     float velocity[ACTION_DIM];
 
@@ -55,10 +58,25 @@ void Control_Task(void const *argument)
         bool jump_active = false;
         /* Only compute closed-loop torques while Comm_Task has armed the chassis
          * and both policy actions and all 6 motor feedbacks are fresh and fault-free. */
-        bool valid = Comm_ReadPolicyState(NULL) &&
-                     Policy_ReadLatestAction(action, &jump_active) &&
+        bool recovering = false, waiting = false;
+        const bool armed = Comm_ReadPolicyState(NULL);
+        bool valid = armed && Policy_ReadLatestAction(action, &jump_active, &recovering, &waiting) &&
                      Control_ReadJointFeedback(position, velocity);
-        if (valid)
+        const TickType_t now = xTaskGetTickCount();
+        const float dt = (float)(now - previous_tick) / (float)configTICK_RATE_HZ;
+        previous_tick = now;
+        if (!armed || (valid && !recovering && !motion.stopped)) motion = (RecoveryMotion){0};
+        if (valid && recovering) {
+            float gyro[3];
+            taskENTER_CRITICAL();
+            memcpy(gyro, INS_Info.Gyro, sizeof gyro);
+            taskEXIT_CRITICAL();
+            if (dt >= CONTROL_TORQUE_TIMEOUT_MS * .001f) motion.stopped = true;
+            valid = RecoveryMotion_Update(&motion, position, velocity, gyro, dt);
+        }
+        valid = valid && !motion.stopped;
+        if (waiting) motion.age = 0;
+        if (valid && !waiting)
         {
             policy_motor_torque(torque, action, position, velocity);
             /* Reject any non-finite torque before publishing to CAN TX. */
@@ -73,10 +91,12 @@ void Control_Task(void const *argument)
             }
         }
 
+        const float kd = HipHandover_Update(&handover, torque, velocity, valid, jump_active, recovering, dt);
+        if (valid && recovering) Recovery_LimitTorque(&handover, torque, velocity, motion.age);
         taskENTER_CRITICAL();
         memcpy(Policy_Info.torque, torque, sizeof Policy_Info.torque);
         control_torque_valid = valid;
-        control_torque_jump_active = valid && jump_active;
+        control_hip_kd = kd;
         control_torque_tick = xTaskGetTickCount();
         taskEXIT_CRITICAL();
         vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(CONTROL_PERIOD_MS));
@@ -116,7 +136,7 @@ bool Control_ReadJointFeedback(float position[ACTION_DIM], float velocity[ACTION
     return fresh;
 }
 
-bool Control_ReadLatestTorque(float torque[ACTION_DIM], bool *jump_active)
+bool Control_ReadLatestTorque(float torque[ACTION_DIM], float *hip_kd)
 {
     taskENTER_CRITICAL();
     const TickType_t age = xTaskGetTickCount() - control_torque_tick;
@@ -124,7 +144,7 @@ bool Control_ReadLatestTorque(float torque[ACTION_DIM], bool *jump_active)
     if (valid)
     {
         memcpy(torque, Policy_Info.torque, sizeof Policy_Info.torque);
-        *jump_active = control_torque_jump_active;
+        *hip_kd = control_hip_kd;
     }
     taskEXIT_CRITICAL();
     return valid;
