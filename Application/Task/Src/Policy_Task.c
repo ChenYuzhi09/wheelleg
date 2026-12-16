@@ -1,15 +1,4 @@
 #include "Policy_Task.h"
-#include "Comm_Task.h"
-#include "Control_Task.h"
-#include "Detect_Task.h"
-#include "cmsis_os.h"
-#include "Task_Config.h"
-#include "policy_firmware.h"
-#include "cube_ai.h"
-#include "remote_control.h"
-#include "INS_Task.h"
-#include "motor.h"
-#include <string.h>
 
 static float previous_action[ACTION_DIM] = {0};
 static bool policy_action_valid;
@@ -26,13 +15,7 @@ static JumpCourse jump_course;
 static float policy_yaw;
 static bool policy_action_jump_active, policy_action_recovering, policy_action_waiting;
 static Chassis_Mode_e policy_last_mode = Chassis_Off;
-
-typedef struct
-{
-    float speed;   /* 小陀螺平移合速度幅值 [m/s] */
-    float heading; /* 小陀螺参考系下平移方向角 [rad] */
-    float yaw;     /* 底盘相对进入小陀螺时刻的偏航角 [rad] */
-} Policy_GyroCmd_t;
+static Policy_ParkingState_t policy_parking;
 
 static void Policy_Init(void);
 static void Policy_ResetRuntimeState(void);
@@ -46,6 +29,7 @@ static void Policy_Jump_Step(float dt, const Control_JumpFeedback_t *fb, bool fb
                              float gravity_z, float wheel_speed_mps);
 static float Policy_Jump_HeightTarget(void);
 static float Policy_Jump_StateTime(void);
+static void Policy_Parking_Update(bool enabled, float command[3]);
 static bool Policy_Observation_Update(bool integrate_commands, bool gyro_mode, bool jump_mode,
                                       Policy_GyroCmd_t *gyro_cmd, float *jump_trigger_out);
 static CubeAi_Status RunPolicy(
@@ -117,7 +101,8 @@ void Policy_Task(void const *argument)
             if (!policy_recovery_state.active && handover_remaining_s > 0.0f)
             {
                 const float gain = Recovery_CommandGain(&handover_remaining_s, CONTROL_PERIOD_S);
-                for (int i = 0; i < 3; ++i) Policy_Info.command[i] *= gain;
+                for (int i = 0; i < 3; ++i)
+                    Policy_Info.command[i] *= gain;
                 gyro_cmd.speed *= gain;
             }
             if (!policy_recovery_state.active)
@@ -164,12 +149,13 @@ void Policy_Task(void const *argument)
                 const float angular_speed = sqrtf(gx * gx + gy * gy + gz * gz);
 
                 /* An IMU quiet interval rejects free fall; it cannot prove base contact. */
-                if (recovery_waiting) {
+                if (recovery_waiting)
+                {
                     float acc[3];
                     taskENTER_CRITICAL();
                     memcpy(acc, INS_Info.Accel, sizeof acc);
                     taskEXIT_CRITICAL();
-                    const float norm = sqrtf(acc[0]*acc[0]+acc[1]*acc[1]+acc[2]*acc[2]);
+                    const float norm = sqrtf(acc[0] * acc[0] + acc[1] * acc[1] + acc[2] * acc[2]);
                     const bool quiet = angular_speed <= RECOVER_STABLE_ANGULAR_SPEED &&
                                        fabsf(norm - GravityAccel) < .15f * GravityAccel;
                     quiet_seconds = quiet ? quiet_seconds + CONTROL_PERIOD_S : 0;
@@ -206,12 +192,12 @@ void Policy_Task(void const *argument)
             }
             else if (jump_active)
             {
-                /* 首次切入 Chassis_Jump 时，若拨轮 ch4 尚未回中则先锁存，防止切模式瞬间误起跳。 */
+                // 首次切入 Chassis_Jump 时，若拨轮 ch4 尚未回中则先锁存，防止切模式瞬间误起跳.
                 if (policy_last_mode != Chassis_Jump || handover_remaining_s > 0.0f)
                 {
                     Policy_Jump_Reset(false, fabsf(jump_trigger) >= POLICY_JUMP_TRIGGER_RELEASE);
                 }
-
+                // 仅在 ch4 拨轮死区外时才允许触发跳跃，避免误触发。
                 if (fabsf(jump_trigger) < POLICY_JUMP_TRIGGER_RELEASE)
                 {
                     policy_jump.trigger_latched = false;
@@ -279,6 +265,10 @@ void Policy_Task(void const *argument)
                 Policy_Info.joint_vel,
                 tail,
                 action);
+            if (status != CUBE_AI_OK)
+            {
+                policy_parking = (Policy_ParkingState_t){0};
+            }
             policy_last_mode = active_mode;
         }
         else
@@ -332,6 +322,7 @@ static void Policy_ResetRuntimeState(void)
     Policy_Info.jump_phase = (uint8_t)Jump_Idle;
     jump_course = (JumpCourse){0};
     policy_last_mode = Chassis_Off;
+    policy_parking = (Policy_ParkingState_t){0};
     /* 与 Policy_Observation_Update() 未使能分支保持一致，默认回到标称站立高度 (0.20 m)。 */
     Policy_Info.height_target_m = POLICY_HEIGHT_DEFAULT_M;
     normal_tail(Policy_Info.tail);
@@ -492,7 +483,7 @@ static float Policy_Jump_HeightTarget(void)
 
     return POLICY_JUMP_STAND_HEIGHT_M;
 }
-
+// 0.2 s 为一个阶段，返回当前阶段的进度（0.0~1.0）。
 static float Policy_Jump_StateTime(void)
 {
     static const float phase_durations[5] = {
@@ -508,7 +499,7 @@ static float Policy_Jump_StateTime(void)
     const float progress = clamp(policy_jump.age / phase_durations[phase], 0.0f, 0.999f);
     return ((float)phase + progress) * 0.2f;
 }
-
+// 50 Hz 跳跃状态机推进函数，按 dt 秒推进当前阶段，若触发跳跃则从 Jump_Crouch 开始。
 static void Policy_Jump_Step(float dt, const Control_JumpFeedback_t *fb, bool fb_valid,
                              float gravity_z, float wheel_speed_mps)
 {
@@ -517,7 +508,7 @@ static void Policy_Jump_Step(float dt, const Control_JumpFeedback_t *fb, bool fb
         policy_jump.cooldown_s = fmaxf(0.0f, policy_jump.cooldown_s - dt);
         return;
     }
-
+    
     const float age = policy_jump.age + dt;
     const bool both_contact = fb_valid && fb != NULL &&
                               fb->wheel_force[0] > POLICY_JUMP_CONTACT_FORCE_N &&
@@ -797,7 +788,8 @@ static CubeAi_Status RunPolicy(
                        body_gyro, body_gravity,
                        joint_pos, joint_vel, previous_action, NULL, tail);
 
-    if (policy_recovery_state.active && recovery_waiting) {
+    if (policy_recovery_state.active && recovery_waiting)
+    {
         memset(action, 0, sizeof(float) * ACTION_DIM);
         return CUBE_AI_OK;
     }
@@ -816,7 +808,8 @@ static CubeAi_Status RunPolicy(
         }
         if (policy_jump.phase != Jump_Idle && jump_course.straight)
         {
-            if (!isfinite(policy_yaw) || !isfinite(body_gyro[2])) return CUBE_AI_RUNTIME_ERROR;
+            if (!isfinite(policy_yaw) || !isfinite(body_gyro[2]))
+                return CUBE_AI_RUNTIME_ERROR;
             JumpCourse_Action(&jump_course, policy_jump.phase, policy_yaw, body_gyro[2], command[0], action);
         }
         if (policy_recovery_state.active)

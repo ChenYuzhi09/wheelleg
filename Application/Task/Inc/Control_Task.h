@@ -30,12 +30,12 @@ extern const float Control_HipZeroOffsetRad[4];
 
 /* ===================== 轮端法向支持力估计与离地检测 ===================== */
 /* 移植自 CHASSMIS/Chassis_Support_force.c + Virtual_Leg.c + Chassis_Output.c，
- * 几何零位与气弹簧参数已按 robot_v2.xml 与实车数据标定对齐：
+ * 几何零位与气弹簧参数已按 robot_v2.1.xml 与实车数据标定对齐：
  *   - 主动杆 L1 = L4 = 0.215 m，被动杆 L2 = L3 = 0.254 m，同轴髋距 L5 = 0 m；
  *   - 关节映射（MuJoCo +Y -> Virtual_Leg +x 前 / +y 下）：
  *       alpha1 (B 小腿 / 前髋) = q_front + 2.4110 rad
  *       alpha2 (A 大腿 / 后髋) = q_rear  + 3.5880 rad
- *   - 气弹簧采用实车 13.60 kg 标定的仿射推力模型 F(s) = 445.0 + 2850.0 * max(0, s_ext - s)；
+ *   - 气弹簧采用实车标定的仿射推力模型 F(s) = 445.0 + 2850.0 * max(0, s_ext - s)（与 robot_v2.1.xml 一致）；
  *     若需退回 CHASSMIS 恒推力 450 N 模型，将 PRELOAD 改为 450.0f、K 改为 0.0f 即可。 */
 #define SUPPORT_GRAVITY_M_S2 9.80665f
 #define SUPPORT_LINK_ACTIVE_M 0.215f
@@ -54,8 +54,8 @@ extern const float Control_HipZeroOffsetRad[4];
 #define SUPPORT_GAS_SPRING_S3_M 0.2038f
 #define SUPPORT_GAS_SPRING_OFFSET_RAD (11.1f * PI / 180.0f)
 
-#define SUPPORT_LEFT_WHEEL_MASS_KG 0.307377234f
-#define SUPPORT_RIGHT_WHEEL_MASS_KG 0.230265802f
+#define SUPPORT_LEFT_WHEEL_MASS_KG 0.60f  /* 对齐 robot_v2.1.xml left_wheel_link mass=0.6 */
+#define SUPPORT_RIGHT_WHEEL_MASS_KG 0.60f /* 对齐 robot_v2.1.xml right_wheel_link mass=0.60 */
 #define SUPPORT_CONTACT_THRESHOLD_N 20.0f /* 与 CHASSIS_CONTACT_THRESHOLD_N 一致 */
 
 typedef struct

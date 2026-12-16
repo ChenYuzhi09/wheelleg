@@ -141,7 +141,7 @@
 
 /* Wheel actuator conversion (M3508 + 268/17 wheel gearbox, eta = 0.85):
  * Kt_wheel = (0.3 * 187 / 3591) * (268 / 17) * 0.85 = 0.20934 N*m/A,
- * matching WHEEL_CONTINUOUS_TORQUE_NM = 2.0934 N*m at 10 A and robot_v2.xml. */
+ * matching WHEEL_CONTINUOUS_TORQUE_NM = 2.0934 N*m at 10 A and robot_v2.1.xml. */
 #define M3508_OUTPUT_TORQUE_PER_AMP 0.20934f
 
 #define C620_COMMANDS_PER_AMP (16384.0f / 20.0f)
@@ -201,21 +201,21 @@
 #define HIP_MIT_LOCAL_KD 1.0f
 #define HIP_MIT_JUMP_LOCAL_KD 0.3f
 
-/* DT7 stick deadzone and Normal-mode command limits (matched to training). */
+/* DT7 stick deadzone and Normal-mode command limits (matched to rb21_damped_hold / jump_v4 training). */
 #define RC_STICK_DEADZONE 15          // 遥控器摇杆死区
-#define POLICY_MAX_VX_MPS 1.5f        // 最大线速度
-#define POLICY_MAX_YAW_RATE_RAD_S PI  // 最大角速度
+#define POLICY_MAX_VX_MPS 1.5f        // 最大线速度（匹配仿真 vx_range=[-2.5, 2.5] m/s；室内调试可按需下调）
+#define POLICY_MAX_YAW_RATE_RAD_S PI  // 最大角速度（位于仿真 yaw_range=[-10, 10] rad/s 内）
 #define POLICY_YAW_STICK_SIGN (-1.0f) // YAW的旋转方向
 
-/* 小陀螺模式（Chassis_Spin）训练范围：平移速度 [0, 0.75] m/s，旋转角速度 [3.5, 6.28] rad/s。
+/* 小陀螺模式（Chassis_Spin）训练范围：平移速度 [0, 1.5] m/s，旋转角速度 [3.5, 10.0] rad/s（rb21_damped_hold）。
  * 设正值为逆时针（+Z FLU），如需顺时针旋转将 POLICY_GYRO_YAW_RATE_RAD_S 改为负值（如 -5.0f）。 */
-#define POLICY_GYRO_MAX_SPEED_MPS 0.75f
+#define POLICY_GYRO_MAX_SPEED_MPS 1.5f
 #define POLICY_GYRO_YAW_RATE_RAD_S 5.0f
 #define POLICY_GYRO_VIRTUAL_YAW_RATE_RAD_S PI /* 小陀螺虚拟视角（ch0）最大转向角速度 [rad/s] */
 #define POLICY_HEIGHT_MIN_M 0.15f             /* Matches BaseTaskCfg.height_range min */
 #define POLICY_HEIGHT_MAX_M 0.40f             /* Matches BaseTaskCfg.height_range max */
-#define POLICY_HEIGHT_DEFAULT_M 0.20f         /* Matches robot_v2 profile.json rest_height */
-#define POLICY_HEIGHT_STEP_M 0.005f           /* Max height delta per 20 ms tick (0.25 m/s) */
+#define POLICY_HEIGHT_DEFAULT_M 0.20f         /* Matches BaseTaskCfg.default_height (0.20 m) */
+#define POLICY_HEIGHT_STEP_M 0.01f            /* Max height delta per 20 ms tick (0.25 m/s) */
 
 /* 前后跨障允许瞬态大倾角。严重倾倒、侧倒独立计时，不受运动模式影响。 */
 #define POLICY_FALL_DETECT_TILT_DEG 45.0f
@@ -230,11 +230,11 @@
 #define POLICY_RECOVER_CROUCH_SPEED_MPS 0.20f
 #define POLICY_RECOVER_CROUCH_CONFIRM_S 2.0f
 
-/* 跳跃模式（Chassis_Jump）参数，airborne_tuck_robot_v2，传感器接触确认使用实车估计：
- *   - 空闲行走阶段以固定起跳高度 0.25 m 运行 normal_tail；
+/* 跳跃模式（Chassis_Jump）参数，对齐仿真 robot_v2.1（extend_then_tuck / rb2_v4 & rb21_damped_hold_jump），传感器接触确认使用实车估计：
+ *   - 空闲行走阶段以固定起跳高度 0.22 m 运行 normal_tail；
  *   - 拨动遥控器拨轮 ch[4]（|Policy_NormalizeStick(ch4)| >= 0.50 上升沿）触发单次跳跃，
  *     释放回 < 0.20 后重新武装，防止长按连续起跳；
- *   - 离地与着陆融合轮端支持力估计（20 N）与 IMU 竖直加速度（自由落体约 -9.8 m/s^2），
+ *   - 离地与着陆融合轮端支持力估计（5 N）与 IMU 竖直加速度（自由落体约 -9.8 m/s^2），
  *     屏蔽空中收腿及机械限位撞击产生的瞬态支持力尖峰。 */
 /* Wheel differential in network units per m/s, straight forward jumps only. */
 #define POLICY_JUMP_CROUCH_TRIM 0.05f
@@ -243,30 +243,30 @@
 #define POLICY_JUMP_CROUCH_HEIGHT_M 0.16f                                             /* 蹲底机身高度目标 [m]，用于压缩气弹簧并建立蹬伸行程。 */
 #define POLICY_JUMP_EXTENSION_HEIGHT_M 0.42f                                          /* 蹬伸期的机身高度目标，也是后续高度指令和记录值的上限 [m]。 */
 #define POLICY_JUMP_CROUCH_S 0.32f                                                    /* 机身高度目标从站立平滑降至蹲底的斜坡时长 [s]。 */
-#define POLICY_JUMP_CROUCH_HOLD_S 0.0f                                               /* 蹲底目标保持时长 [s]，与教师一致，不额外等待。 */
+#define POLICY_JUMP_CROUCH_HOLD_S 0.0f                                                /* 蹲底目标保持时长 [s]，与教师一致，不额外等待。 */
 #define POLICY_JUMP_CROUCH_TOTAL_S (POLICY_JUMP_CROUCH_S + POLICY_JUMP_CROUCH_HOLD_S) /* 下蹲斜坡和蹲底保持的总时长 [s]，到时进入 THRUST。 */
 #define POLICY_JUMP_THRUST_TIMEOUT_S 1.0f                                             /* 蹬伸阶段等待确认离地的超时 [s]，到时退出本次跳跃。 */
 #define POLICY_JUMP_FLIGHT_TIMEOUT_S 1.0f                                             /* 进入 FLIGHT 后等待确认触地的超时 [s]。 */
 #define POLICY_JUMP_LANDING_TIMEOUT_S 1.5f                                            /* 进入 LAND 后等待站稳的最长时长 [s]。 */
 #define POLICY_JUMP_AIRBORNE_CONFIRM_S 0.04f                                          /* 双轮无接触且竖直加速度低于阈值须连续满足的时长 [s]。 */
-#define POLICY_JUMP_COOLDOWN_S 0.6f                                                  /* 跳跃完成或超时重置后，重新允许触发前的等待时长 [s]。 */
+#define POLICY_JUMP_COOLDOWN_S 0.6f                                                   /* 跳跃完成或超时重置后，重新允许触发前的等待时长 [s]。 */
 #define POLICY_JUMP_TRIGGER_THRESHOLD 0.50f                                           /* 归一化拨轮 ch[4] 的绝对值达到此值时尝试起跳 [无量纲]。 */
 #define POLICY_JUMP_TRIGGER_RELEASE 0.20f                                             /* 归一化拨轮 ch[4] 的绝对值低于此值时解除触发锁存 [无量纲]。 */
 #define POLICY_JUMP_TRIGGER_MAX_TILT_DEG 20.0f                                        /* 允许触发跳跃的最大底盘倾角 [deg]。 */
-#define POLICY_JUMP_STABLE_TILT_DEG 10.02676f                                             /* 伸展到位和落地站稳判定使用的最大底盘倾角 [deg]。 */
-#define POLICY_JUMP_CONTACT_FORCE_N 5.0f                                             /* 单轮估算支持力超过此值时视为接触 [N]。 */
+#define POLICY_JUMP_STABLE_TILT_DEG 10.02676f                                         /* 伸展到位和落地站稳判定使用的最大底盘倾角 [deg]。 */
+#define POLICY_JUMP_CONTACT_FORCE_N 5.0f                                              /* 单轮估算支持力超过此值时视为接触 [N]。 */
 #define POLICY_JUMP_AIRBORNE_AZ_MAX_M_S2 (-4.0f)                                      /* 双轮无接触时，竖直加速度低于此值才累计离地时间 [m/s^2]。 */
 #define POLICY_JUMP_TOUCHDOWN_AZ_MIN_M_S2 (-3.0f)                                     /* 任一轮有接触且竖直加速度高于此值时判定着陆 [m/s^2]。 */
 #define POLICY_JUMP_TOUCHDOWN_FORCE_OVERRIDE_N 80.0f                                  /* 任一轮估算支持力超过此值时，可单独判定着陆 [N]。 */
 #define POLICY_JUMP_EXT_LEG_LEN_M 0.377f                                              /* 伸展到位判定要求两腿长度均达到此值 [m]，同时检查投影、起跳状态及倾角。 */
-#define POLICY_JUMP_EXT_MIN_DEPTH_M 0.374872f                                           /* 伸展到位判定要求两腿在机体坐标系的向下投影均达到此值 [m]。 */
+#define POLICY_JUMP_EXT_MIN_DEPTH_M 0.374872f                                         /* 伸展到位判定要求两腿在机体坐标系的向下投影均达到此值 [m]。 */
 #define POLICY_JUMP_RETRACTION_DIST_M 0.22f                                           /* 内部收腿轨迹相对伸展时高度参考的减量 [m]。 */
 #define POLICY_JUMP_RETRACTION_S 0.10f                                                /* 内部收腿轨迹的平滑过渡时长 [s]。 */
 #define POLICY_JUMP_RETRACTION_CMD_HEIGHT_M 0.16f                                     /* 开始迎地伸腿前发给策略的收腿高度目标 [m]。 */
 #define POLICY_JUMP_LANDING_REACH_S 0.42f                                             /* 迎地伸腿过渡时长 [s]，飞行参考时长相同时，值越大越早开始伸腿。 */
 #define POLICY_JUMP_MIN_FLIGHT_REF_S 0.12f                                            /* 计算迎地时机时采用的飞行参考时长下限 [s]。 */
 #define POLICY_JUMP_CMD_LEAD_S 0.08f                                                  /* 迎地高度目标的轨迹速度前馈时长 [s]。 */
-#define POLICY_JUMP_LANDING_TUCK_HOLD_S 0.06f                                         /* 从触地高度平滑过渡到落地缓冲高度的时长 [s]。 */
+#define POLICY_JUMP_LANDING_TUCK_HOLD_S 0.10f                                         /* 从触地高度平滑过渡到落地缓冲高度的时长 [s]（对齐仿真 landing_tuck_hold_seconds=0.10）。 */
 #define POLICY_JUMP_SETTLE_S 0.12f                                                    /* 从落地缓冲高度平滑恢复到站立高度的时长 [s]。 */
 #define POLICY_JUMP_TOUCH_HEIGHT_MIN_M 0.16f                                          /* 用于生成落地轨迹的触地机身高度估计下限 [m]。 */
 #define POLICY_JUMP_LANDING_CUSHION_M 0.22f                                           /* 原地或低速起跳时的落地缓冲高度上限 [m]。 */

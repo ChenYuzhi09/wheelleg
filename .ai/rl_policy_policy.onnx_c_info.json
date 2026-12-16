@@ -443,44 +443,44 @@
   ],
   "environment": {
     "generated_model": {
-      "generated_time": "2026-12-13T20:20:58+0800",
+      "generated_time": "2026-12-15T20:21:44+0800",
       "model_files": [
         {
           "name": "rl_policy_data_params.h",
-          "signature": "0x0dd3343b51e33b56b2a6f06d8b7ec291"
+          "signature": "0x30939bf7cdefdce5f89a8663336cabce"
         },
         {
           "name": "rl_policy_data_params.c",
-          "signature": "0x86b4c2cbe3ebc8c7d62f46724952cd66"
+          "signature": "0x752e4c2dab54a0ffd7c4cadf99ae1e51"
         },
         {
           "name": "rl_policy_data.h",
-          "signature": "0x0e05de1febd6a78422a12a586bbb1f71"
+          "signature": "0x74eabd9609c39f3f804a552de1b9ae46"
         },
         {
           "name": "rl_policy_data.c",
-          "signature": "0xd5f978dac272705c471f1c058fd5a7e4"
+          "signature": "0x596143f894d5eae432e5200120f67807"
         },
         {
           "name": "rl_policy_config.h",
-          "signature": "0x3d685c70623e5b4e6ceac1cc61f12913"
+          "signature": "0x986365ef5e57ba09b86b576027e3c935"
         },
         {
           "name": "rl_policy.h",
-          "signature": "0xfcb833872c2b6aeb485423c1ca207136"
+          "signature": "0xf5587252b3093d8a7894b5a3553045aa"
         },
         {
           "name": "rl_policy.c",
-          "signature": "0x6b25b9632aa8aba7ebfdefab35c827dd"
+          "signature": "0x463973e10505ae9b6abc63fcee55a9a9"
         }
       ],
       "name": "rl_policy"
     },
-    "network_signature": "0x958ada5a86053618",
+    "network_signature": "0x136378edcf05d305",
     "test_name": "",
     "tools": [
       {
-        "arguments": "generate --target stm32h7 --name rl_policy -m D:/All_Documents/Work/rl_model/2026-1213-model/policy.onnx --compression none --verbosity 1 -O time --workspace C:/Users/20504/AppData/Local/Temp/mxAI_workspace1434658352654008871670248334441211 --output C:/Users/20504/.stm32cubemx/network_output",
+        "arguments": "generate --target stm32h7 --name rl_policy -m D:/All_Documents/Work/rl_model/2026-1214-model/policy.onnx --compression none --verbosity 1 --workspace C:/Users/20504/AppData/Local/Temp/mxAI_workspace1518934147660014693468365630966097 --output C:/Users/20504/.stm32cubemx/rl_policy_output",
         "environment": [
           "STATS_TYPE=X-CUBE-AI"
         ],
@@ -488,7 +488,7 @@
           "model_files": [
             {
               "name": "policy.onnx",
-              "signature": "0x1df28e83aa9ab71c6a3d1a30ae13bfc2"
+              "signature": "0xb94b6be00497655bc25ac9bc52cd7983"
             }
           ],
           "n_params": 21942,

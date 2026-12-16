@@ -4,6 +4,18 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "policy_constants.h"
+#include "Config.h"
+#include "Comm_Task.h"
+#include "Control_Task.h"
+#include "Detect_Task.h"
+#include "cmsis_os.h"
+#include "Task_Config.h"
+#include "policy_firmware.h"
+#include "cube_ai.h"
+#include "remote_control.h"
+#include "INS_Task.h"
+#include "motor.h"
+#include <string.h>
 
 typedef enum
 {
@@ -13,6 +25,13 @@ typedef enum
     Jump_Flight = 3U,
     Jump_Land = 4U,
 } Policy_JumpPhase_e;
+
+typedef struct
+{
+    float speed;   /* 小陀螺平移合速度幅值 [m/s] */
+    float heading; /* 小陀螺参考系下平移方向角 [rad] */
+    float yaw;     /* 底盘相对进入小陀螺时刻的偏航角 [rad] */
+} Policy_GyroCmd_t;
 
 typedef struct
 {
@@ -49,13 +68,26 @@ typedef struct
     uint8_t jump_phase; /* 跳跃状态机当前阶段：0=Idle, 1=Crouch, 2=Thrust, 3=Flight, 4=Land */
 } Policy_Info_Typedef;
 
+typedef struct
+{
+    bool initialized;
+    float quiet_s;
+    float blend;
+    float reference_yaw;
+    float previous_wheel_angle[2];
+    float displacement_m;
+    float wheel_speed_mps;
+} Policy_ParkingState_t;
+
 extern Policy_Info_Typedef Policy_Info;
 
 /* Action, jump and recovery flags belong to the same policy tick. */
 bool Policy_ReadLatestAction(float action[ACTION_DIM], bool *jump_active, bool *recovering, bool *waiting);
-#include "Config.h"
 
-typedef struct { float upright_s, crouch_s; } RecoveryGuard;
+typedef struct
+{
+    float upright_s, crouch_s;
+} RecoveryGuard;
 
 static inline bool RecoveryGuard_Update(RecoveryGuard *g, bool supported, float gravity_z,
                                         float left, float right, float rate, float dt)
@@ -78,8 +110,8 @@ static inline float Recovery_CommandGain(float *remaining, float dt)
     return 1 - *remaining / POLICY_RECOVER_RAMP_S;
 }
 
-
-typedef struct {
+typedef struct
+{
     bool straight;
     float heading, trim_s;
 } JumpCourse;
@@ -100,17 +132,23 @@ static inline void JumpCourse_Begin(JumpCourse *course, float yaw, float turn)
 static inline void JumpCourse_Command(JumpCourse *course, Policy_JumpPhase_e phase,
                                       float yaw, float command[3])
 {
-    if (!course->straight) return;
-    if (phase == Jump_Idle || phase == Jump_Land) {
-        if (fabsf(command[2]) >= 0.05f) {
+    if (!course->straight)
+        return;
+    if (phase == Jump_Idle || phase == Jump_Land)
+    {
+        if (fabsf(command[2]) >= 0.05f)
+        {
             course->straight = false;
             return;
         }
     }
-    if (phase != Jump_Idle) {
+    if (phase != Jump_Idle)
+    {
         command[2] = 0;
         course->trim_s = phase == Jump_Land ? 0.8f : 0;
-    } else if (course->trim_s > 0) {
+    }
+    else if (course->trim_s > 0)
+    {
         float correction = -4.0f * JumpCourse_Error(course, yaw);
         command[2] = fminf(.8f, fmaxf(-.8f, correction));
         course->trim_s = fmaxf(0, course->trim_s - CONTROL_PERIOD_S);
@@ -122,16 +160,20 @@ static inline void JumpCourse_Command(JumpCourse *course, Policy_JumpPhase_e pha
 static inline void JumpCourse_Action(const JumpCourse *course, Policy_JumpPhase_e phase,
                                      float yaw, float yaw_rate, float vx, float action[6])
 {
-    if (!course->straight || phase == Jump_Idle) return;
+    if (!course->straight || phase == Jump_Idle)
+        return;
     const float front = .5f * (action[0] - action[3]);
     const float rear = .5f * (action[1] - action[2]);
     const float wheel = .5f * (action[4] - action[5]);
     float turn = 0;
-    if (phase != Jump_Flight) {
+    if (phase != Jump_Flight)
+    {
         float feedback = 2.5f * JumpCourse_Error(course, yaw) + .5f * yaw_rate;
         turn = fminf(.4f, fmaxf(-.4f, feedback));
-        if (phase == Jump_Crouch) turn += vx * POLICY_JUMP_CROUCH_TRIM;
-        if (phase == Jump_Thrust) turn += vx * POLICY_JUMP_THRUST_TRIM;
+        if (phase == Jump_Crouch)
+            turn += vx * POLICY_JUMP_CROUCH_TRIM;
+        if (phase == Jump_Thrust)
+            turn += vx * POLICY_JUMP_THRUST_TRIM;
     }
     action[0] = front;
     action[3] = -front;

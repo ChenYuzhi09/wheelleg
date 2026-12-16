@@ -502,6 +502,7 @@ bool Control_ReadRecoveryFeedback(float wheel_force[2], float *base_height_m)
     return valid;
 }
 
+// 读取跳跃阶段的轮端法向支持力、腿长、腿下垂高度、腿轴向速度、底盘离地高度与竖直加速度。
 bool Control_ReadJumpFeedback(Control_JumpFeedback_t *feedback)
 {
     Control_SupportForce_Typedef snap;
