@@ -83,6 +83,13 @@ typedef struct
     float Offsets_Gyro_X;
     float Offsets_Gyro_Y;
     float Offsets_Gyro_Z;
+
+    bool Gyro_Valid;
+    float Gyro_Raw[3];        /*!< 原始物理角速度 [rad/s]（扣零偏与温补之前）。 */
+    float Temp_Slope_Gyro_X;  /*!< 陀螺仪 X 轴一阶温漂斜率 [rad/s/°C]。 */
+    float Temp_Slope_Gyro_Y;  /*!< 陀螺仪 Y 轴一阶温漂斜率 [rad/s/°C]。 */
+    float Temp_Slope_Gyro_Z;  /*!< 陀螺仪 Z 轴一阶温漂斜率 [rad/s/°C]。 */
+    float Temp_Ref;           /*!< Offsets_Gyro_* 对应的恒温基准温度 [°C]。 */
 } BMI088_Info_Typedef;
 
 extern BMI088_Info_Typedef BMI088_Info;

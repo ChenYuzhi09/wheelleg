@@ -18,6 +18,8 @@
 
 /* Includes ------------------------------------------------------------------*/
 #include "stdint.h"
+#include "stdbool.h"
+#include "Config.h"
 
 /* Exported types ------------------------------------------------------------*/
 /**
@@ -42,6 +44,31 @@ typedef struct
     float Last_Yaw_Angle;
     int32_t YawRoundCount;
 } INS_Info_Typedef;
+
+#if IMU_Calibration_ENABLE
+typedef enum
+{
+    INS_CALIB_WARMUP = 0U,   /*!< Heating to IMU_TEMP_TARGET_C while fitting gyro temp slope. */
+    INS_CALIB_SAMPLING = 1U, /*!< Holding at IMU_TEMP_TARGET_C and averaging steady-state bias. */
+    INS_CALIB_DONE = 2U,     /*!< Done: copy Offsets_Gyro & Temp_Slope_Gyro back to Config.h. */
+} INS_CalibStage_e;
+
+typedef struct
+{
+    INS_CalibStage_e Stage;
+    bool Slope_Valid;
+    uint32_t Warmup_Samples;
+    uint32_t Steady_Samples;
+    uint32_t Motion_Resets;
+    float Min_Temp_C;
+    float Max_Temp_C;
+    float Mean_Steady_Temp_C;
+    float Offsets_Gyro[3];
+    float Temp_Slope_Gyro[3];
+} INS_CalibInfo_Typedef;
+
+extern INS_CalibInfo_Typedef INS_Calib;
+#endif
 
 /* Externs---------------------------------------------------------*/
 extern INS_Info_Typedef INS_Info;

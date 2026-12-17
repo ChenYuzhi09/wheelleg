@@ -33,6 +33,7 @@ typedef struct
     float yaw;     /* 底盘相对进入小陀螺时刻的偏航角 [rad] */
 } Policy_GyroCmd_t;
 
+//跳跃状态机
 typedef struct
 {
     Policy_JumpPhase_e phase;
@@ -50,6 +51,7 @@ typedef struct
     float push_speed_xy;
     float stable_time;
     float est_vz;
+    float peak_vz;
     bool trigger_latched;
 } Policy_JumpState_t;
 
@@ -155,15 +157,13 @@ static inline void JumpCourse_Command(JumpCourse *course, Policy_JumpPhase_e pha
     }
 }
 
-/* Network coordinates are mirrored: LF/LR/RR/RF/LW/RW, right motors negative.
- * Keep the mean along each physical axis, add differential drive on support. */
+/* Keep policy hip actions intact (preserving left/right roll balance),
+ * and apply straight-jump wheel yaw stabilization only on support phases. */
 static inline void JumpCourse_Action(const JumpCourse *course, Policy_JumpPhase_e phase,
                                      float yaw, float yaw_rate, float vx, float action[6])
 {
     if (!course->straight || phase == Jump_Idle)
         return;
-    const float front = .5f * (action[0] - action[3]);
-    const float rear = .5f * (action[1] - action[2]);
     const float wheel = .5f * (action[4] - action[5]);
     float turn = 0;
     if (phase != Jump_Flight)
@@ -175,10 +175,6 @@ static inline void JumpCourse_Action(const JumpCourse *course, Policy_JumpPhase_
         if (phase == Jump_Thrust)
             turn += vx * POLICY_JUMP_THRUST_TRIM;
     }
-    action[0] = front;
-    action[3] = -front;
-    action[1] = rear;
-    action[2] = -rear;
     action[4] = wheel + turn;
     action[5] = -wheel + turn;
 }

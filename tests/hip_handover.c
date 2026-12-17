@@ -43,7 +43,7 @@ int main(void) {
     for (int i=0;i<200;++i) {
         t[0]=38.55f; t[1]=t[2]=40; t[3]=6.61f;
         float k=HipHandover_Update(&s,t,v,true,false,true,.001f);
-        assert(fabsf(k-kd)<.008f && fabsf(t[0]-prev)<.601f && t[4]==1 && t[5]==-1);
+        assert(fabsf(k-kd)<=fabsf(HIP_MIT_LOCAL_KD-HIP_MIT_JUMP_LOCAL_KD)*.001f/HIP_RECOVER_BLEND_S+1e-4f && fabsf(t[0]-prev)<.601f && t[4]==1 && t[5]==-1);
         kd=k; prev=t[0];
         if(i==19) printf("20 ms left front %.2f Nm\n",t[0]);
     }

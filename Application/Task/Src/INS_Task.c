@@ -63,18 +63,55 @@ static float QuaternionEKF_P_Data[36] = {
 
 /**
  * @brief the Initialize data of Temperature Control PID.
+ *        TIM3 ARR = 20000: KP=4000, KI=2, LimitIntegral=7500 (Iout_max=15000 = 75% duty),
+ *        LimitOutput=16000 (80% duty) to eliminate steady-state error at 45 degC.
  */
-static float TemCtrl_PID_Param[PID_PARAMETER_NUM] = {300, 0.1, 0.5, 0, 0, 1000, 2000};
+static float TemCtrl_PID_Param[PID_PARAMETER_NUM] = {4000.0f, 2.0f, 0.0f, 0.0f, 0.0f, 7500.0f, 16000.0f};
 
 /**
  * @brief the structure that contains the Information of Temperature Control PID.
  */
 PID_Info_TypeDef TempCtrl_PID;
 
+static uint32_t ins_last_cyccnt;
+static bool ins_dwt_ready;
+
+#if IMU_Calibration_ENABLE
+#define INS_CALIB_TEMP_TOL_C          0.25f
+#define INS_CALIB_TEMP_SETTLE_TICKS   5000U   /* 5 s thermal soak at IMU_TEMP_TARGET_C before bias sampling. */
+#define INS_CALIB_STEADY_SAMPLES      20000U  /* 20 s stationary sampling at 1 kHz. */
+#define INS_CALIB_SLOPE_MIN_SPAN_C    3.0f    /* Minimum temperature span required to fit temp slope. */
+#define INS_CALIB_SLOPE_MIN_SAMPLES   2000U
+#define INS_CALIB_SLOPE_MAX_ABS       0.002f  /* +/-0.002 rad/s/degC sanity clamp (~0.11 deg/s/degC). */
+#define INS_CALIB_STILL_ACCEL_TOL     0.6f    /* m/s^2 tolerance around GravityAccel. */
+#define INS_CALIB_STILL_GYRO_MAX      0.15f   /* rad/s raw gyro norm limit for stillness. */
+
+INS_CalibInfo_Typedef INS_Calib;
+
+typedef struct
+{
+  uint32_t settle_ticks;
+  uint32_t ols_count;
+  double ols_sum_x;
+  double ols_sum_xx;
+  double ols_sum_y[3];
+  double ols_sum_xy[3];
+  uint32_t steady_count;
+  double steady_sum[3];
+  double steady_temp_sum;
+} INS_CalibAccum_t;
+
+static INS_CalibAccum_t ins_calib_acc;
+static void INS_BenchCalib_Init(void);
+static void INS_BenchCalib_Update(void);
+#endif
+
 /**
  * @brief Initializes the INS_Task.
  */
 static void INS_Task_Init(void);
+static void INS_DWT_Init(void);
+static float INS_GetDt(void);
 static bool INS_ComputeGravity(const float quat[4], float gravity_out[3]);
 static void BMI088_Temp_Control(float temp);
 
@@ -146,6 +183,12 @@ void INS_Task(void const *argument)
     /* Update the BMI088 measurement */
     BMI088_Info_Update(&BMI088_Info);
 
+#if IMU_Calibration_ENABLE
+    INS_BenchCalib_Update();
+#endif
+
+    const float dt = INS_GetDt();
+
     /* INS labels X as pitch and Y as roll: new pitch = old roll, new roll = -old pitch.
      * Compute filtered accel, gyro, and projected gravity into local buffers first,
      * then publish them together in a critical section so Policy_Task never reads
@@ -163,7 +206,7 @@ void INS_Task(void const *argument)
     gyro[2] = BMI088_Info.Gyro[2];
 
     /* Update the QuaternionEKF */
-    QuaternionEKF_Update(&Quaternion_Info, gyro, accel, 0.001f);
+    QuaternionEKF_Update(&Quaternion_Info, gyro, accel, dt);
     float body_accel[3], body_gyro[3], body_gravity[3];
     const bool gravity_valid = INS_ComputeGravity(Quaternion_Info.quat, gravity);
     INS_RotateVector(body_rotation, accel, body_accel);
@@ -216,7 +259,7 @@ void INS_Task(void const *argument)
     memcpy(INS_Info.Angle, Quaternion_Info.EulerAngle, sizeof(INS_Info.Angle));
     taskEXIT_CRITICAL();
 
-    /* 每 5 ms（200 Hz）执行一次 BMI088 恒温控制（目标 40 °C）。 */
+    /* 每 5 ms（200 Hz）执行一次 BMI088 恒温控制（目标 IMU_TEMP_TARGET_C）。 */
     if (last_wake % 5U == 0U)
     {
       BMI088_Temp_Control(BMI088_Info.Temperature);
@@ -247,6 +290,228 @@ static bool INS_ComputeGravity(const float quat[4], float gravity_out[3])
   return true;
 }
 
+static void INS_DWT_Init(void)
+{
+  CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
+  DWT->LAR = 0xC5ACCE55U;
+  DWT->CYCCNT = 0U;
+  DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
+  ins_last_cyccnt = DWT->CYCCNT;
+  ins_dwt_ready = (SystemCoreClock > 0U);
+}
+
+static float INS_GetDt(void)
+{
+  const float nominal_dt = (float)INS_PERIOD_MS * 0.001f;
+  if (!ins_dwt_ready)
+  {
+    return nominal_dt;
+  }
+
+  const uint32_t now = DWT->CYCCNT;
+  const uint32_t delta = now - ins_last_cyccnt;
+  ins_last_cyccnt = now;
+  if (delta == 0U)
+  {
+    return nominal_dt;
+  }
+
+  const float dt = (float)delta / (float)SystemCoreClock;
+  if (!isfinite(dt) || dt < 0.0002f || dt > 0.005f)
+  {
+    return nominal_dt;
+  }
+  return dt;
+}
+
+#if IMU_Calibration_ENABLE
+static void INS_BenchCalib_Init(void)
+{
+  memset(&INS_Calib, 0, sizeof(INS_Calib));
+  memset(&ins_calib_acc, 0, sizeof(ins_calib_acc));
+  INS_Calib.Stage = INS_CALIB_WARMUP;
+  INS_Calib.Min_Temp_C = 1000.0f;
+  INS_Calib.Max_Temp_C = -1000.0f;
+}
+
+static bool INS_BenchCalib_IsStationary(void)
+{
+  const float ax = BMI088_Info.Accel[0];
+  const float ay = BMI088_Info.Accel[1];
+  const float az = BMI088_Info.Accel[2];
+  const float acc_norm = sqrtf(ax * ax + ay * ay + az * az);
+
+  const float gx = BMI088_Info.Gyro_Raw[0];
+  const float gy = BMI088_Info.Gyro_Raw[1];
+  const float gz = BMI088_Info.Gyro_Raw[2];
+  const float gyro_norm = sqrtf(gx * gx + gy * gy + gz * gz);
+
+  return (fabsf(acc_norm - GravityAccel) < INS_CALIB_STILL_ACCEL_TOL) &&
+         (gyro_norm < INS_CALIB_STILL_GYRO_MAX);
+}
+
+static void INS_BenchCalib_AccumulateOLS(float temp_c)
+{
+  const double x = (double)temp_c - (double)IMU_TEMP_TARGET_C;
+  ins_calib_acc.ols_count++;
+  ins_calib_acc.ols_sum_x += x;
+  ins_calib_acc.ols_sum_xx += x * x;
+  for (unsigned axis = 0; axis < 3U; ++axis)
+  {
+    const double y = (double)BMI088_Info.Gyro_Raw[axis];
+    ins_calib_acc.ols_sum_y[axis] += y;
+    ins_calib_acc.ols_sum_xy[axis] += x * y;
+  }
+
+  if (temp_c < INS_Calib.Min_Temp_C)
+  {
+    INS_Calib.Min_Temp_C = temp_c;
+  }
+  if (temp_c > INS_Calib.Max_Temp_C)
+  {
+    INS_Calib.Max_Temp_C = temp_c;
+  }
+  INS_Calib.Warmup_Samples = ins_calib_acc.ols_count;
+}
+
+static void INS_BenchCalib_Update(void)
+{
+  if (INS_Calib.Stage == INS_CALIB_DONE)
+  {
+    return;
+  }
+  if (!BMI088_Info.Temp_Valid || !BMI088_Info.Gyro_Valid)
+  {
+    return;
+  }
+
+  const float temp_c = BMI088_Info.Temperature;
+  const bool temp_at_target = (fabsf(temp_c - IMU_TEMP_TARGET_C) <= INS_CALIB_TEMP_TOL_C);
+  const bool stationary = INS_BenchCalib_IsStationary();
+
+  if (INS_Calib.Stage == INS_CALIB_WARMUP)
+  {
+    if (stationary)
+    {
+      INS_BenchCalib_AccumulateOLS(temp_c);
+    }
+
+    if (temp_at_target)
+    {
+      ins_calib_acc.settle_ticks++;
+      if (ins_calib_acc.settle_ticks >= INS_CALIB_TEMP_SETTLE_TICKS)
+      {
+        ins_calib_acc.steady_count = 0U;
+        ins_calib_acc.steady_sum[0] = 0.0;
+        ins_calib_acc.steady_sum[1] = 0.0;
+        ins_calib_acc.steady_sum[2] = 0.0;
+        ins_calib_acc.steady_temp_sum = 0.0;
+        INS_Calib.Steady_Samples = 0U;
+        INS_Calib.Stage = INS_CALIB_SAMPLING;
+      }
+    }
+    else
+    {
+      ins_calib_acc.settle_ticks = 0U;
+    }
+    return;
+  }
+
+  /* INS_CALIB_SAMPLING: collect clean stationary samples at target temperature. */
+  if (!stationary)
+  {
+    if (ins_calib_acc.steady_count > 0U)
+    {
+      ins_calib_acc.steady_count = 0U;
+      ins_calib_acc.steady_sum[0] = 0.0;
+      ins_calib_acc.steady_sum[1] = 0.0;
+      ins_calib_acc.steady_sum[2] = 0.0;
+      ins_calib_acc.steady_temp_sum = 0.0;
+      INS_Calib.Steady_Samples = 0U;
+      INS_Calib.Motion_Resets++;
+    }
+    return;
+  }
+
+  if (!temp_at_target)
+  {
+    return;
+  }
+
+  INS_BenchCalib_AccumulateOLS(temp_c);
+  ins_calib_acc.steady_count++;
+  ins_calib_acc.steady_sum[0] += (double)BMI088_Info.Gyro_Raw[0];
+  ins_calib_acc.steady_sum[1] += (double)BMI088_Info.Gyro_Raw[1];
+  ins_calib_acc.steady_sum[2] += (double)BMI088_Info.Gyro_Raw[2];
+  ins_calib_acc.steady_temp_sum += (double)temp_c;
+  INS_Calib.Steady_Samples = ins_calib_acc.steady_count;
+
+  if (ins_calib_acc.steady_count < INS_CALIB_STEADY_SAMPLES)
+  {
+    return;
+  }
+
+  const double inv_n = 1.0 / (double)ins_calib_acc.steady_count;
+  const float mean_temp = (float)(ins_calib_acc.steady_temp_sum * inv_n);
+  const float off_x = (float)(ins_calib_acc.steady_sum[0] * inv_n);
+  const float off_y = (float)(ins_calib_acc.steady_sum[1] * inv_n);
+  const float off_z = (float)(ins_calib_acc.steady_sum[2] * inv_n);
+
+  float slope[3] = {0.0f, 0.0f, 0.0f};
+  bool slope_valid = false;
+  const float temp_span = INS_Calib.Max_Temp_C - INS_Calib.Min_Temp_C;
+  if (temp_span >= INS_CALIB_SLOPE_MIN_SPAN_C &&
+      ins_calib_acc.ols_count >= INS_CALIB_SLOPE_MIN_SAMPLES)
+  {
+    const double n_ols = (double)ins_calib_acc.ols_count;
+    const double denom = n_ols * ins_calib_acc.ols_sum_xx -
+                         ins_calib_acc.ols_sum_x * ins_calib_acc.ols_sum_x;
+    if (denom > 1.0e-6)
+    {
+      for (unsigned axis = 0; axis < 3U; ++axis)
+      {
+        double k = (n_ols * ins_calib_acc.ols_sum_xy[axis] -
+                    ins_calib_acc.ols_sum_x * ins_calib_acc.ols_sum_y[axis]) / denom;
+        if (k > (double)INS_CALIB_SLOPE_MAX_ABS)
+        {
+          k = (double)INS_CALIB_SLOPE_MAX_ABS;
+        }
+        else if (k < -(double)INS_CALIB_SLOPE_MAX_ABS)
+        {
+          k = -(double)INS_CALIB_SLOPE_MAX_ABS;
+        }
+        slope[axis] = (float)k;
+      }
+      slope_valid = true;
+    }
+  }
+
+  const float temp_err = IMU_TEMP_TARGET_C - mean_temp;
+  const float off_ref_x = off_x + slope[0] * temp_err;
+  const float off_ref_y = off_y + slope[1] * temp_err;
+  const float off_ref_z = off_z + slope[2] * temp_err;
+
+  BMI088_Info.Offsets_Gyro_X = off_ref_x;
+  BMI088_Info.Offsets_Gyro_Y = off_ref_y;
+  BMI088_Info.Offsets_Gyro_Z = off_ref_z;
+  BMI088_Info.Temp_Slope_Gyro_X = slope[0];
+  BMI088_Info.Temp_Slope_Gyro_Y = slope[1];
+  BMI088_Info.Temp_Slope_Gyro_Z = slope[2];
+  BMI088_Info.Temp_Ref = IMU_TEMP_TARGET_C;
+  BMI088_Info.Offsets_Init = true;
+
+  INS_Calib.Mean_Steady_Temp_C = mean_temp;
+  INS_Calib.Offsets_Gyro[0] = off_ref_x;
+  INS_Calib.Offsets_Gyro[1] = off_ref_y;
+  INS_Calib.Offsets_Gyro[2] = off_ref_z;
+  INS_Calib.Temp_Slope_Gyro[0] = slope[0];
+  INS_Calib.Temp_Slope_Gyro[1] = slope[1];
+  INS_Calib.Temp_Slope_Gyro[2] = slope[2];
+  INS_Calib.Slope_Valid = slope_valid;
+  INS_Calib.Stage = INS_CALIB_DONE;
+}
+#endif
+
 //------------------------------------------------------------------------------
 /**
  * @brief Initializes the INS_Task.
@@ -264,6 +529,11 @@ static void INS_Task_Init(void)
 
   /* Initializes the Quaternion EKF */
   QuaternionEKF_Init(&Quaternion_Info, 10.f, 0.001f, 1000000.f, QuaternionEKF_A_Data, QuaternionEKF_P_Data);
+
+  INS_DWT_Init();
+#if IMU_Calibration_ENABLE
+  INS_BenchCalib_Init();
+#endif
 }
 
 //------------------------------------------------------------------------------
@@ -283,9 +553,32 @@ static void BMI088_Temp_Control(float Temp)
     return;
   }
 
-  PID_Calculate(&TempCtrl_PID, 40.f, Temp);
-
-  VAL_LIMIT(TempCtrl_PID.Output, 0.0f, TempCtrl_PID.Param.LimitOutput);
+  const float err = IMU_TEMP_TARGET_C - Temp;
+  if (err > 3.0f)
+  {
+    /* 远离目标温度的快速升温段采用积分分离，避免预热阶段积分饱和引起超调。 */
+    TempCtrl_PID.Target = IMU_TEMP_TARGET_C;
+    TempCtrl_PID.Measure = Temp;
+    TempCtrl_PID.Err[0] = err;
+    TempCtrl_PID.Integral = 0.0f;
+    TempCtrl_PID.Pout = TempCtrl_PID.Param.KP * err;
+    TempCtrl_PID.Iout = 0.0f;
+    TempCtrl_PID.Dout = 0.0f;
+    TempCtrl_PID.Output = TempCtrl_PID.Pout;
+    VAL_LIMIT(TempCtrl_PID.Output, 0.0f, TempCtrl_PID.Param.LimitOutput);
+  }
+  else
+  {
+    PID_Calculate(&TempCtrl_PID, IMU_TEMP_TARGET_C, Temp);
+    /* 加热器为单向执行器，禁止负积分累积引起降温滞后。 */
+    if (TempCtrl_PID.Integral < 0.0f)
+    {
+      TempCtrl_PID.Integral = 0.0f;
+      TempCtrl_PID.Iout = 0.0f;
+      TempCtrl_PID.Output = TempCtrl_PID.Pout;
+    }
+    VAL_LIMIT(TempCtrl_PID.Output, 0.0f, TempCtrl_PID.Param.LimitOutput);
+  }
 
   Heat_Power_Control((uint16_t)(TempCtrl_PID.Output));
 }

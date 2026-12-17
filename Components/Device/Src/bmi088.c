@@ -57,7 +57,7 @@ static void BMI088_Read_Multi_Reg(uint8_t, uint8_t *, uint8_t);
 
 static float BMI088_ACCEL_SEN = BMI088_ACCEL_6G_SEN;
 
-static float BMI088_GYRO_SEN = BMI088_GYRO_2000_SEN;
+static float BMI088_GYRO_SEN = BMI088_GYRO_1000_SEN;
 
 BMI088_Info_Typedef BMI088_Info;
 
@@ -87,8 +87,8 @@ static uint8_t Accel_Register_ConfigurationData_ErrorStatus[BMI088_WRITE_ACCEL_R
 
 static uint8_t Gyro_Register_ConfigurationData_ErrorStatus[BMI088_WRITE_GYRO_REG_NUM][3] =
     {
-        /* Angular rate and resolution */
-        {BMI088_GYRO_RANGE, BMI088_GYRO_2000, BMI088_GYRO_RANGE_ERROR},
+        /* Angular rate and resolution (+/-1000 dps = 17.45 rad/s, 2x finer LSB than +/-2000 dps) */
+        {BMI088_GYRO_RANGE, BMI088_GYRO_1000, BMI088_GYRO_RANGE_ERROR},
 
         /* Data Transfer Rate and Bandwidth Settings */
         {BMI088_GYRO_BANDWIDTH, (BMI088_GYRO_2000_230_HZ | BMI088_GYRO_BANDWIDTH_MUST_Set), BMI088_GYRO_BANDWIDTH_ERROR},
@@ -226,51 +226,24 @@ static BMI088_Status_e BMI088_Gyro_Init(void)
 
 static void BMI088_Offset_Update(BMI088_Info_Typedef *BMI088_Info)
 {
-#if IMU_Calibration_ENABLE /* ENABLE the BMI088 Calibration */
+    /* Always load offline-calibrated reference bias and temperature slope immediately
+     * so MCU_Init() never blocks startup. When IMU_Calibration_ENABLE == 1U, bench
+     * offline calibration runs inside INS_Task after heater stabilization and overwrites
+     * these fields before setting Offsets_Init = true. */
+    BMI088_Info->Offsets_Gyro_X = IMU_GYRO_OFFSET_X_RAD_S;
+    BMI088_Info->Offsets_Gyro_Y = IMU_GYRO_OFFSET_Y_RAD_S;
+    BMI088_Info->Offsets_Gyro_Z = IMU_GYRO_OFFSET_Z_RAD_S;
 
-    uint8_t buf[8] = {
-        0,
-    };
+    BMI088_Info->Temp_Slope_Gyro_X = IMU_GYRO_TEMP_SLOPE_X_RAD_S_PER_C;
+    BMI088_Info->Temp_Slope_Gyro_Y = IMU_GYRO_TEMP_SLOPE_Y_RAD_S_PER_C;
+    BMI088_Info->Temp_Slope_Gyro_Z = IMU_GYRO_TEMP_SLOPE_Z_RAD_S_PER_C;
+    BMI088_Info->Temp_Ref = IMU_TEMP_TARGET_C;
 
-    for (uint16_t i = 0; i < 10000; i++)
-    {
-        /* read the accelerator multi data */
-        BMI088_Accel_Read_Multi_Reg(BMI088_ACCEL_XOUT_L, buf, 6);
-        BMI088_Info->MPU_Info.Accel_X = (int16_t)((buf[1]) << 8) | buf[0];
-        BMI088_Info->MPU_Info.Accel_Y = (int16_t)((buf[3]) << 8) | buf[2];
-        BMI088_Info->MPU_Info.Accel_Z = (int16_t)((buf[5]) << 8) | buf[4];
-
-        /* read the gyro multi data */
-        BMI088_Gyro_Read_Multi_Reg(BMI088_GYRO_CHIP_ID, buf, 8);
-        /* check the ID */
-        if (buf[0] == BMI088_GYRO_CHIP_ID_VALUE)
-        {
-            BMI088_Info->MPU_Info.Gyro_X = (int16_t)((buf[3]) << 8) | buf[2];
-            BMI088_Info->MPU_Info.Gyro_Y = (int16_t)((buf[5]) << 8) | buf[4];
-            BMI088_Info->MPU_Info.Gyro_Z = (int16_t)((buf[7]) << 8) | buf[6];
-
-            /* update the gyro offsets */
-            BMI088_Info->Offsets_Gyro_X += BMI088_GYRO_SEN * BMI088_Info->MPU_Info.Gyro_X;
-            BMI088_Info->Offsets_Gyro_Y += BMI088_GYRO_SEN * BMI088_Info->MPU_Info.Gyro_Y;
-            BMI088_Info->Offsets_Gyro_Z += BMI088_GYRO_SEN * BMI088_Info->MPU_Info.Gyro_Z;
-        }
-        /* waiting 1ms */
-        Delay_ms(1);
-    }
-
-    BMI088_Info->Offsets_Gyro_X = BMI088_Info->Offsets_Gyro_X / 10000.f;
-    BMI088_Info->Offsets_Gyro_Y = BMI088_Info->Offsets_Gyro_Y / 10000.f;
-    BMI088_Info->Offsets_Gyro_Z = BMI088_Info->Offsets_Gyro_Z / 10000.f;
-
-#else /* DISABLE the BMI088 Calibration */
-    /* store the previous offsets */
-    BMI088_Info->Offsets_Gyro_X = -0.001f;
-    BMI088_Info->Offsets_Gyro_Y = 0.00652f;
-    BMI088_Info->Offsets_Gyro_Z = -0.00066f;
-#endif
-
-    /* set the offset init flag */
+#if IMU_Calibration_ENABLE
+    BMI088_Info->Offsets_Init = false;
+#else
     BMI088_Info->Offsets_Init = true;
+#endif
 }
 
 void BMI088_Init(void)
@@ -293,6 +266,7 @@ void BMI088_Init(void)
     } while (status != BMI088_NO_ERROR);
 
     BMI088_Info.Temp_Valid = false;
+    BMI088_Info.Gyro_Valid = false;
     BMI088_Offset_Update(&BMI088_Info);
 }
 
@@ -324,14 +298,15 @@ void BMI088_Info_Update(BMI088_Info_Typedef *BMI088_Info)
         BMI088_Info->MPU_Info.Gyro_X = (int16_t)((gyro_buf[3] << 8) | gyro_buf[2]);
         BMI088_Info->MPU_Info.Gyro_Y = (int16_t)((gyro_buf[5] << 8) | gyro_buf[4]);
         BMI088_Info->MPU_Info.Gyro_Z = (int16_t)((gyro_buf[7] << 8) | gyro_buf[6]);
+        BMI088_Info->Gyro_Valid = true;
+    }
+    else
+    {
+        BMI088_Info->Gyro_Valid = false;
     }
 
-    /* 将原始角速度换算为物理量（rad/s）并扣除零偏。 */
-    BMI088_Info->Gyro[0] = BMI088_GYRO_SEN * BMI088_Info->MPU_Info.Gyro_X - BMI088_Info->Offsets_Gyro_X;
-    BMI088_Info->Gyro[1] = BMI088_GYRO_SEN * BMI088_Info->MPU_Info.Gyro_Y - BMI088_Info->Offsets_Gyro_Y;
-    BMI088_Info->Gyro[2] = BMI088_GYRO_SEN * BMI088_Info->MPU_Info.Gyro_Z - BMI088_Info->Offsets_Gyro_Z;
-
     /* 3. 读取加速度计片内温度寄存器（0x22~0x23，每 1.28 s 更新一次）。
+     * 放在陀螺仪读取之后既满足 CSB1 t_IDLE > 2 us，又让本周期角速度补偿立刻使用最新温度。
      * 按 BMI088 数据手册：TEMP_MSB == 0x80（-105 °C）表示温度数据无效（如复位后首次转换前），
      * 仅在读数非 0x80 且位于器件有效工作温区 [-40, +85] °C 内时更新，避免污染温控 PID。 */
     BMI088_Accel_Read_Multi_Reg(BMI088_TEMP_M, temp_buf, 2);
@@ -350,6 +325,25 @@ void BMI088_Info_Update(BMI088_Info_Typedef *BMI088_Info)
             BMI088_Info->Temp_Valid = true;
         }
     }
+
+    /* 将原始角速度换算为物理量（rad/s），再扣除“恒温基准零偏 + 一阶温度线性补偿”。 */
+    BMI088_Info->Gyro_Raw[0] = BMI088_GYRO_SEN * BMI088_Info->MPU_Info.Gyro_X;
+    BMI088_Info->Gyro_Raw[1] = BMI088_GYRO_SEN * BMI088_Info->MPU_Info.Gyro_Y;
+    BMI088_Info->Gyro_Raw[2] = BMI088_GYRO_SEN * BMI088_Info->MPU_Info.Gyro_Z;
+
+    float temp_delta = 0.0f;
+    if (BMI088_Info->Temp_Valid)
+    {
+        temp_delta = BMI088_Info->Temperature - BMI088_Info->Temp_Ref;
+        VAL_LIMIT(temp_delta, -35.0f, 25.0f);
+    }
+
+    BMI088_Info->Gyro[0] = BMI088_Info->Gyro_Raw[0] -
+                           (BMI088_Info->Offsets_Gyro_X + BMI088_Info->Temp_Slope_Gyro_X * temp_delta);
+    BMI088_Info->Gyro[1] = BMI088_Info->Gyro_Raw[1] -
+                           (BMI088_Info->Offsets_Gyro_Y + BMI088_Info->Temp_Slope_Gyro_Y * temp_delta);
+    BMI088_Info->Gyro[2] = BMI088_Info->Gyro_Raw[2] -
+                           (BMI088_Info->Offsets_Gyro_Z + BMI088_Info->Temp_Slope_Gyro_Z * temp_delta);
 }
 
 static void BMI088_Write_Single_Reg(uint8_t reg, uint8_t data)

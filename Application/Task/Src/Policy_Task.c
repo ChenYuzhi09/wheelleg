@@ -26,7 +26,7 @@ static void Policy_Jump_Reset(bool set_cooldown, bool trigger_latched);
 static bool Policy_Jump_TryTrigger(const Control_JumpFeedback_t *fb, bool fb_valid,
                                    float gravity_z, float current_height_target);
 static void Policy_Jump_Step(float dt, const Control_JumpFeedback_t *fb, bool fb_valid,
-                             float gravity_z, float wheel_speed_mps);
+                             const float gravity[3], float wheel_speed_mps);
 static float Policy_Jump_HeightTarget(void);
 static float Policy_Jump_StateTime(void);
 static void Policy_Parking_Update(bool enabled, float command[3]);
@@ -210,7 +210,7 @@ void Policy_Task(void const *argument)
                 {
                     /* 空闲态推进冷却计时，并检测 ch4 上升沿触发。 */
                     Policy_Jump_Step(CONTROL_PERIOD_S, &jump_fb, jump_fb_ok,
-                                     Policy_Info.body_gravity[2], 0.0f);
+                                     Policy_Info.body_gravity, 0.0f);
                     if (!policy_jump.trigger_latched &&
                         fabsf(jump_trigger) >= POLICY_JUMP_TRIGGER_THRESHOLD)
                     {
@@ -229,7 +229,7 @@ void Policy_Task(void const *argument)
                     const float wheel_speed_mps =
                         0.5f * (Policy_Info.joint_vel[4] + Policy_Info.joint_vel[5]) * WHEEL_RADIUS_M;
                     Policy_Jump_Step(CONTROL_PERIOD_S, &jump_fb, jump_fb_ok,
-                                     Policy_Info.body_gravity[2], wheel_speed_mps);
+                                     Policy_Info.body_gravity, wheel_speed_mps);
                     if (policy_jump.phase == Jump_Idle)
                     {
                         /* 刚着陆收尾回到空闲行走，立即将高度目标复位到固定起跳站立高度 0.22 m。 */
@@ -501,14 +501,14 @@ static float Policy_Jump_StateTime(void)
 }
 // 50 Hz 跳跃状态机推进函数，按 dt 秒推进当前阶段，若触发跳跃则从 Jump_Crouch 开始。
 static void Policy_Jump_Step(float dt, const Control_JumpFeedback_t *fb, bool fb_valid,
-                             float gravity_z, float wheel_speed_mps)
+                             const float gravity[3], float wheel_speed_mps)
 {
     if (policy_jump.phase == Jump_Idle)
     {
         policy_jump.cooldown_s = fmaxf(0.0f, policy_jump.cooldown_s - dt);
         return;
     }
-    
+
     const float age = policy_jump.age + dt;
     const bool both_contact = fb_valid && fb != NULL &&
                               fb->wheel_force[0] > POLICY_JUMP_CONTACT_FORCE_N &&
@@ -528,7 +528,14 @@ static void Policy_Jump_Step(float dt, const Control_JumpFeedback_t *fb, bool fb
     const float base_h = (fb_valid && fb != NULL) ? fb->base_height_m : POLICY_JUMP_STAND_HEIGHT_M;
     const float leg_vz = (fb_valid && fb != NULL) ? fb->leg_vz_mps : 0.0f;
     const float body_az = (fb_valid && fb != NULL) ? fb->body_accel_z : 0.0f;
-    const bool tilt_ok = (-gravity_z) >= cosf(POLICY_JUMP_STABLE_TILT_DEG * DegreesToRadians);
+    /* 对齐仿真 fsm.py：单轴倾角 max(|pitch|, |roll|)；蹬伸全伸展解锁放宽至 15° 避免行进前倾卡死撞限位。 */
+    const bool upright_g = (gravity != NULL) && (gravity[2] < 0.0f);
+    const float max_rp_rad = upright_g
+                                 ? fmaxf(fabsf(atan2f(gravity[0], -gravity[2])),
+                                         fabsf(atan2f(gravity[1], -gravity[2])))
+                                 : PI;
+    const bool tilt_ok = upright_g && (max_rp_rad <= POLICY_JUMP_STABLE_TILT_DEG * DegreesToRadians);
+    const bool ext_tilt_ok = upright_g && (max_rp_rad <= POLICY_JUMP_EXT_MAX_TILT_DEG * DegreesToRadians);
 
     if (policy_jump.phase == Jump_Crouch)
     {
@@ -537,7 +544,8 @@ static void Policy_Jump_Step(float dt, const Control_JumpFeedback_t *fb, bool fb
             policy_jump.phase = Jump_Thrust;
             policy_jump.age = 0.0f;
             policy_jump.root_at_thrust = base_h;
-            policy_jump.est_vz = fmaxf(0.0f, leg_vz);
+            policy_jump.est_vz = leg_vz;
+            policy_jump.peak_vz = fmaxf(0.0f, leg_vz);
             return;
         }
         policy_jump.age = age;
@@ -547,8 +555,15 @@ static void Policy_Jump_Step(float dt, const Control_JumpFeedback_t *fb, bool fb
     if (policy_jump.phase == Jump_Thrust)
     {
         policy_jump.push_speed_xy = fabsf(wheel_speed_mps);
-        policy_jump.est_vz = clamp(policy_jump.est_vz + body_az * dt, -2.0f, 4.5f);
-        const float vz_now = fmaxf(policy_jump.est_vz, leg_vz);
+        /* 接地期用零漂运动学速度 leg_vz 温和校正 IMU 积分（抑制偏置漂移），离地/卸载期纯惯性积分。 */
+        const float pred_vz = policy_jump.est_vz + body_az * dt;
+        policy_jump.est_vz = clamp(both_contact ? (0.7f * pred_vz + 0.3f * leg_vz) : pred_vz,
+                                   -2.0f, 4.5f);
+        const float vz_now = policy_jump.est_vz;
+        if (both_contact || body_az > -2.0f)
+        {
+            policy_jump.peak_vz = fmaxf(policy_jump.peak_vz, fmaxf(vz_now, leg_vz));
+        }
         if (fb_valid && vz_now > 0.15f && base_h > policy_jump.root_at_thrust + 0.01f)
         {
             policy_jump.launched = true;
@@ -557,28 +572,22 @@ static void Policy_Jump_Step(float dt, const Control_JumpFeedback_t *fb, bool fb
         const bool extended = fb_valid &&
                               min_leg_len >= POLICY_JUMP_EXT_LEG_LEN_M &&
                               min_leg_downward >= POLICY_JUMP_EXT_MIN_DEPTH_M;
-        if (!policy_jump.extension_reached && policy_jump.launched && extended && tilt_ok)
+        if (!policy_jump.extension_reached && policy_jump.launched && extended && ext_tilt_ok)
         {
             policy_jump.extension_reached = true;
             policy_jump.extension_elapsed = age;
             policy_jump.extension_span = clamp(base_h, POLICY_JUMP_STAND_HEIGHT_M,
                                                POLICY_JUMP_EXTENSION_HEIGHT_M);
-            policy_jump.extension_velocity = clamp(vz_now, 1.2f, 3.2f);
+            /* 采用上升峰值速度，防止伸展限位瞬态负加速度脉冲将 extension_velocity 砸低。 */
+            policy_jump.extension_velocity = clamp(fmaxf(vz_now, policy_jump.peak_vz), 0.5f, 4.0f);
         }
 
-        /* 离地确认：双轮支持力均低于 5 N 且机体竖直加速度跌入自由落体区（< -4 m/s^2）。 */
+        /* 离地确认：双轮支持力均低于 5 N 且机体竖直加速度跌入自由落体区（< -4 m/s^2）。
+         * 与仿真 fsm.py 一致：进入 FLIGHT 时不强行置位 extension_reached，未完全蹬伸时继续在 FLIGHT 中判定。 */
         const bool airborne = fb_valid && !any_contact && (body_az < POLICY_JUMP_AIRBORNE_AZ_MAX_M_S2);
         policy_jump.air_time = airborne ? (policy_jump.air_time + dt) : 0.0f;
         if (policy_jump.launched && policy_jump.air_time >= POLICY_JUMP_AIRBORNE_CONFIRM_S - 1.0e-5f)
         {
-            if (!policy_jump.extension_reached)
-            {
-                policy_jump.extension_reached = true;
-                policy_jump.extension_elapsed = age;
-                policy_jump.extension_span = clamp(base_h, POLICY_JUMP_STAND_HEIGHT_M,
-                                                   POLICY_JUMP_EXTENSION_HEIGHT_M);
-                policy_jump.extension_velocity = clamp(vz_now, 1.2f, 3.2f);
-            }
             policy_jump.flight_start_elapsed = age;
             policy_jump.phase = Jump_Flight;
             policy_jump.age = 0.0f;
@@ -596,23 +605,28 @@ static void Policy_Jump_Step(float dt, const Control_JumpFeedback_t *fb, bool fb
     if (policy_jump.phase == Jump_Flight)
     {
         const float elapsed = age + policy_jump.flight_start_elapsed;
+        /* 空中持续积分竖直速度，使 FLIGHT 期才达全伸展时记录的 extension_velocity 反映实时速度。 */
+        policy_jump.est_vz = clamp(policy_jump.est_vz + body_az * dt, -6.0f, 4.5f);
         const bool extended = fb_valid &&
                               min_leg_len >= POLICY_JUMP_EXT_LEG_LEN_M &&
                               min_leg_downward >= POLICY_JUMP_EXT_MIN_DEPTH_M;
         if (!policy_jump.extension_reached && !any_contact &&
-            policy_jump.launched && extended && tilt_ok)
+            policy_jump.launched && extended && ext_tilt_ok)
         {
             policy_jump.extension_reached = true;
             policy_jump.extension_elapsed = elapsed;
             policy_jump.extension_span = clamp(base_h, POLICY_JUMP_STAND_HEIGHT_M,
                                                POLICY_JUMP_EXTENSION_HEIGHT_M);
-            policy_jump.extension_velocity = clamp(policy_jump.est_vz, 1.2f, 3.2f);
+            policy_jump.extension_velocity = clamp(fmaxf(policy_jump.est_vz, policy_jump.peak_vz), 0.5f, 4.0f);
         }
 
-        /* 着陆确认：支持力超过 5 N 且竖直加速度跳出自由落体区（> -3 m/s^2），或单轮冲击超过 80 N。 */
+        /* 着陆确认：需单轮支持力 > 25 N 且竖直加速度 > +1.0 m/s^2，或强冲击 > 120 N 且 az > -2.0 m/s^2，
+         * 屏蔽空中最高点收腿反转内力反冲及自由落体限位尖峰导致的假触地。 */
         const bool touched = fb_valid &&
-                             ((any_contact && body_az > POLICY_JUMP_TOUCHDOWN_AZ_MIN_M_S2) ||
-                              (max_force > POLICY_JUMP_TOUCHDOWN_FORCE_OVERRIDE_N));
+                             ((max_force > POLICY_JUMP_TOUCHDOWN_FORCE_N &&
+                               body_az > POLICY_JUMP_TOUCHDOWN_AZ_MIN_M_S2) ||
+                              (max_force > POLICY_JUMP_TOUCHDOWN_FORCE_OVERRIDE_N &&
+                               body_az > POLICY_JUMP_TOUCHDOWN_OVERRIDE_AZ_MIN_M_S2));
         if (touched)
         {
             policy_jump.root_at_touch = clamp(base_h, POLICY_JUMP_TOUCH_HEIGHT_MIN_M,
@@ -633,13 +647,13 @@ static void Policy_Jump_Step(float dt, const Control_JumpFeedback_t *fb, bool fb
 
     if (policy_jump.phase == Jump_Land)
     {
+        /* 与仿真 fsm.py 一致：不设人为最小滞留时长，满足双轮着地、倾角、高度与竖直速度门限即开始计稳定窗。 */
         const bool settled = both_contact &&
                              tilt_ok &&
                              fabsf(base_h - POLICY_JUMP_STAND_HEIGHT_M) < 0.04f &&
-                             fabsf(leg_vz) < 0.12f &&
-                             age >= (POLICY_JUMP_LANDING_TUCK_HOLD_S + POLICY_JUMP_SETTLE_S * 0.7f);
+                             fabsf(leg_vz) < 0.12f;
         policy_jump.stable_time = settled ? (policy_jump.stable_time + dt) : 0.0f;
-        if (policy_jump.stable_time >= 0.06f - 1e-5f - 1.0e-5f || age >= POLICY_JUMP_LANDING_TIMEOUT_S - 1.0e-5f)
+        if (policy_jump.stable_time >= 0.06f - 1.0e-5f || age >= POLICY_JUMP_LANDING_TIMEOUT_S - 1.0e-5f)
         {
             Policy_Jump_Reset(true, policy_jump.trigger_latched);
             return;

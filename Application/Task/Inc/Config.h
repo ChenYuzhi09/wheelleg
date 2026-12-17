@@ -79,11 +79,29 @@
 
 /* IMU reslove constants ---------------------------------------------------*/
 /**
- * @brief the flag of bmi088 Calibration
- *        0: DISABLE
- *        1: ENABLE
+ * @brief the flag of bmi088 offline bench calibration mode
+ *        0: DISABLE (normal competition mode: zero startup delay, uses offline constants below)
+ *        1: ENABLE  (bench calibration mode inside INS_Task with 45 degC heater active:
+ *                    fits warm-up temp slope + samples steady-state bias into BMI088_Info)
  */
 #define IMU_Calibration_ENABLE 0U
+
+/* BMI088 恒温控制目标温度 [°C]（高于夏季/封闭车体环境温度，确保全工况有闭环调节余量）。 */
+#define IMU_TEMP_TARGET_C 40.0f
+
+/* 离线标定得到的恒温点陀螺仪零偏 [rad/s]（在 IMU_TEMP_TARGET_C 下静止采集均值）。
+ * 切换为 ±1000 dps 量程与 45 °C 恒温后，请在台架临时置 IMU_Calibration_ENABLE=1U
+ * 完成一次冷启->恒温标定，将 BMI088_Info.Offsets_Gyro_X/Y/Z 抄回此处并恢复 0U。 */
+#define IMU_GYRO_OFFSET_X_RAD_S 0.00281f
+#define IMU_GYRO_OFFSET_Y_RAD_S 0.00078f
+#define IMU_GYRO_OFFSET_Z_RAD_S 0.00185f
+
+/* 离线标定得到的陀螺仪一阶温度-零偏斜率 [rad/s/°C]：
+ *   bias(T) = Offsets_Gyro + Temp_Slope_Gyro * (T - IMU_TEMP_TARGET_C)
+ * 设 0.0f 退化为纯恒温点零偏；完成冷启升温标定后可将 BMI088_Info.Temp_Slope_Gyro_X/Y/Z 填回此处。 */
+#define IMU_GYRO_TEMP_SLOPE_X_RAD_S_PER_C 0.0f
+#define IMU_GYRO_TEMP_SLOPE_Y_RAD_S_PER_C 0.0f
+#define IMU_GYRO_TEMP_SLOPE_Z_RAD_S_PER_C 0.0f
 
 /**
  * @brief the index of pitch angle update
@@ -185,8 +203,8 @@
 
 /* DM8009 电机端 MIT 模式本地阻尼系数（范围 [0, 5] N*m*s/rad，零 CAN 延迟）。
  *   - 平时站立/行走/小陀螺/恢复使用 HIP_MIT_LOCAL_KD（1.0），抑制伸腿/变高度时的 14~15 Hz 横滚抖动；
- *   - 跳跃执行期间（CROUCH/THRUST/FLIGHT/LAND）切为 HIP_MIT_JUMP_LOCAL_KD（0.3），
- *     保留少量本地阻尼，避免高速起跳/空中收腿（6~12 rad/s）时被双重阻尼额外吃掉 6~12 N*m/电机。 */
+ *   - 跳跃执行期间（CROUCH/THRUST/FLIGHT/LAND）切为 HIP_MIT_JUMP_LOCAL_KD（0.0），
+ *     关闭电机端附加本地阻尼（仅保留软件 PD HIP_KD=1.0），避免高速起跳/空中收腿时被双重阻尼吃掉爆发力。 */
 /* Recover only. Match the actuator and history envelope in the Recover recipe. */
 #define RECOVER_HIP_ACTION 8.0f
 #define RECOVER_WHEEL_ACTION 6.0f
@@ -199,7 +217,7 @@
 #define HIP_RECOVER_BLEND_S 0.10f
 #define HIP_RECOVER_SLEW_NM_S 600.0f
 #define HIP_MIT_LOCAL_KD 1.0f
-#define HIP_MIT_JUMP_LOCAL_KD 0.3f
+#define HIP_MIT_JUMP_LOCAL_KD 0.0f
 
 /* DT7 stick deadzone and Normal-mode command limits (matched to rb21_damped_hold / jump_v4 training). */
 #define RC_STICK_DEADZONE 15          // 遥控器摇杆死区
@@ -253,11 +271,14 @@
 #define POLICY_JUMP_TRIGGER_THRESHOLD 0.50f                                           /* 归一化拨轮 ch[4] 的绝对值达到此值时尝试起跳 [无量纲]。 */
 #define POLICY_JUMP_TRIGGER_RELEASE 0.20f                                             /* 归一化拨轮 ch[4] 的绝对值低于此值时解除触发锁存 [无量纲]。 */
 #define POLICY_JUMP_TRIGGER_MAX_TILT_DEG 20.0f                                        /* 允许触发跳跃的最大底盘倾角 [deg]。 */
-#define POLICY_JUMP_STABLE_TILT_DEG 10.02676f                                         /* 伸展到位和落地站稳判定使用的最大底盘倾角 [deg]。 */
-#define POLICY_JUMP_CONTACT_FORCE_N 5.0f                                              /* 单轮估算支持力超过此值时视为接触 [N]。 */
+#define POLICY_JUMP_STABLE_TILT_DEG 10.02676f                                         /* 落地站稳判定使用的最大单轴倾角 max(|pitch|,|roll|) [deg]。 */
+#define POLICY_JUMP_EXT_MAX_TILT_DEG 15.0f                                            /* 蹬伸全伸展解锁允许的最大单轴倾角 max(|pitch|,|roll|) [deg]，避免行进前倾卡死触发。 */
+#define POLICY_JUMP_CONTACT_FORCE_N 5.0f                                              /* 起跳预检与离地/站稳判定使用的单轮支持力阈值 [N]。 */
 #define POLICY_JUMP_AIRBORNE_AZ_MAX_M_S2 (-4.0f)                                      /* 双轮无接触时，竖直加速度低于此值才累计离地时间 [m/s^2]。 */
-#define POLICY_JUMP_TOUCHDOWN_AZ_MIN_M_S2 (-3.0f)                                     /* 任一轮有接触且竖直加速度高于此值时判定着陆 [m/s^2]。 */
-#define POLICY_JUMP_TOUCHDOWN_FORCE_OVERRIDE_N 80.0f                                  /* 任一轮估算支持力超过此值时，可单独判定着陆 [N]。 */
+#define POLICY_JUMP_TOUCHDOWN_FORCE_N 25.0f                                           /* 空中着陆常规判定所需的单轮最小支持力 [N]（屏蔽空中收腿反转支持力漂移）。 */
+#define POLICY_JUMP_TOUCHDOWN_AZ_MIN_M_S2 1.0f                                        /* 常规着陆判定所需的竖直加速度下限 [m/s^2]（屏蔽最高点内力反冲假触地）。 */
+#define POLICY_JUMP_TOUCHDOWN_FORCE_OVERRIDE_N 120.0f                                 /* 强冲击着陆判定所需的单轮支持力阈值 [N]。 */
+#define POLICY_JUMP_TOUCHDOWN_OVERRIDE_AZ_MIN_M_S2 (-2.0f)                            /* 强冲击着陆判定时的竖直加速度下限 [m/s^2]（屏蔽自由落体限位尖峰）。 */
 #define POLICY_JUMP_EXT_LEG_LEN_M 0.377f                                              /* 伸展到位判定要求两腿长度均达到此值 [m]，同时检查投影、起跳状态及倾角。 */
 #define POLICY_JUMP_EXT_MIN_DEPTH_M 0.374872f                                         /* 伸展到位判定要求两腿在机体坐标系的向下投影均达到此值 [m]。 */
 #define POLICY_JUMP_RETRACTION_DIST_M 0.22f                                           /* 内部收腿轨迹相对伸展时高度参考的减量 [m]。 */
