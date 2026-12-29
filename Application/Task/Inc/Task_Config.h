@@ -12,6 +12,9 @@
 #define MOTOR_START_TIMEOUT_MS 120U   /* Allows hip enable + CAN reply + first 20 ms policy tick */
 #define POLICY_ACTION_TIMEOUT_MS 60U  /* 3x policy period to absorb minor RTOS jitter */
 #define CONTROL_TORQUE_TIMEOUT_MS 10U /* 5x comm period to catch stalled Control_Task */
+#define DT7_ARM_FRAMES 4U
+#define DT7_ARM_STABLE_MS 24U
+#define FOLLOW_START_HIP_NM_S 600.0f
 #define HIP_ENABLE_SPACING_MS 2U      /* Short inter-motor enable spacing on FDCAN2 */
 
 #endif

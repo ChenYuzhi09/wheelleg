@@ -32,10 +32,37 @@ int16_t Control_C620Current[2];
 static bool comm_policy_armed;
 static Chassis_Mode_e comm_active_mode = Chassis_Off;
 static void Comm_SetPolicyState(bool armed, Chassis_Mode_e mode);
-static Chassis_Mode_e Comm_ReadRequestedMode(bool *online);
+static Chassis_Mode_e Comm_ReadRequestedMode(bool *online, bool *stable);
 static void Comm_SendWheelCurrent(int16_t left, int16_t right);
-static bool Comm_SetHipEnable(bool enable);
+static bool Comm_SetHipEnable(Chassis_Mode_e target);
 static void CAN_Send_Msg(const float torque[ACTION_DIM], float hip_kd);
+
+static void Comm_RecordStartTimeout(uint32_t hip_rx_start, uint32_t wheel_rx_start)
+{
+  /* Diagnostics only. Never substitute CAN traffic for verified joint feedback. */
+  taskENTER_CRITICAL();
+  const uint32_t now = HAL_GetTick();
+  uint8_t stale = 0, fault = 0;
+  for (unsigned i = 0; i < 4; ++i)
+  {
+    if (!Hip_Motor[i].Data.Initlized || now - Hip_Motor[i].Data.LastFeedbackMs >= MOTOR_FEEDBACK_TIMEOUT_MS)
+      stale |= 1U << i;
+    if (Hip_Motor[i].Data.State >= 8U) fault |= 1U << i;
+  }
+  for (unsigned i = 0; i < 2; ++i)
+  {
+    if (!Wheel_Motor[i].Data.Initlized || now - Wheel_Motor[i].Data.LastFeedbackMs >= MOTOR_FEEDBACK_TIMEOUT_MS)
+      stale |= 1U << (4U + i);
+  }
+  Comm_Info.Last_Start_Stale_Mask = stale;
+  Comm_Info.Last_Start_Hip_Fault_Mask = fault;
+  Comm_Info.Last_Start_Hip_Rx = BSP_FDCAN_RxStats[1].received_count - hip_rx_start;
+  Comm_Info.Last_Start_Wheel_Rx = BSP_FDCAN_RxStats[2].received_count - wheel_rx_start;
+  BSP_FDCAN_SilentStart((Comm_Info.Last_Start_Hip_Rx == 0U ? CAN_HIP_MASK : 0U) |
+                        (Comm_Info.Last_Start_Wheel_Rx == 0U ? CAN_WHEEL_MASK : 0U));
+  ++Comm_Info.Start_Timeouts;
+  taskEXIT_CRITICAL();
+}
 
 void Comm_Task(void const *argument)
 {
@@ -45,6 +72,10 @@ void Comm_Task(void const *argument)
   TickType_t hips_started = 0;
   TickType_t last_wake = xTaskGetTickCount();
   bool rearm_required = false;
+  uint32_t previous_blocked = 0;
+  bool settling = false;
+  uint32_t settle_start = 0;
+  uint32_t hip_rx_start = 0, wheel_rx_start = 0;
 
   Comm_SetPolicyState(false, Chassis_Off);
   Comm_Info.Chassis_Mode = Chassis_Off;
@@ -55,24 +86,55 @@ void Comm_Task(void const *argument)
     float torque[ACTION_DIM];
     float hip_kd = 0.0f;
     bool online = false;
-    const Chassis_Mode_e requested_mode = Comm_ReadRequestedMode(&online);
+    bool stable;
+    const Chassis_Mode_e requested_mode = Comm_ReadRequestedMode(&online, &stable);
     const bool drive_requested = requested_mode != Chassis_Off;
-    const bool torque_valid = drive_requested && Control_ReadLatestTorque(torque, &hip_kd);
+    const uint32_t restarted = BSP_FDCAN_Service();
+    const uint32_t blocked = BSP_FDCAN_Blocked();
+    if (blocked || restarted)
+    {
+      Comm_SetPolicyState(false, Chassis_Off);
+      motor_state = COMM_MOTORS_OFF;
+      rearm_required = true;
+      if (blocked & ~previous_blocked) BSP_FDCAN_CancelDrive();
+      /* Stop the healthy peer immediately. Repeat disable on hip restart. */
+      Comm_SendWheelCurrent(0, 0);
+      if ((blocked & ~previous_blocked) || (restarted & CAN_HIP_MASK))
+        Comm_SetHipEnable(Chassis_Off);
+      settling = true;
+      settle_start = HAL_GetTick();
+    }
+    previous_blocked = blocked;
+    if (settling && HAL_GetTick() - settle_start >= MOTOR_FEEDBACK_TIMEOUT_MS)
+      settling = false;
+    /* A changed pair during STARTING invalidates this attempt. OFF and RC
+     * loss always act immediately, including while a pair is being qualified. */
+    const bool start_changed = motor_state == COMM_MOTORS_STARTING &&
+                               (!stable || requested_mode != comm_active_mode);
+    const bool torque_valid = drive_requested && !start_changed &&
+                              Control_ReadLatestTorque(torque, &hip_kd);
     const bool waiting_for_feedback = motor_state == COMM_MOTORS_STARTING && xTaskGetTickCount() - hips_started < pdMS_TO_TICKS(MOTOR_START_TIMEOUT_MS);
 
     /* Clear fault/disconnect re-arm latch only after RC is online and switch returns to OFF. */
-    if (online && !drive_requested)
+    if (!settling && online && stable && !drive_requested)
     {
       rearm_required = false;
     }
 
-    if (motor_state == COMM_MOTORS_OFF)
+    if (settling)
+    {
+      /* Remain disarmed until any pre-restart motor samples have expired. */
+    }
+    else if (motor_state == COMM_MOTORS_OFF)
     {
       Comm_SetPolicyState(false, Chassis_Off);
       Comm_SendWheelCurrent(0, 0);
-      if (drive_requested && !rearm_required)
+      if (drive_requested && stable && !rearm_required)
       {
-        if (Comm_SetHipEnable(true))
+        ++Comm_Info.Start_Attempts;
+        hip_rx_start = BSP_FDCAN_RxStats[1].received_count;
+        wheel_rx_start = BSP_FDCAN_RxStats[2].received_count;
+        if (Comm_SetHipEnable(requested_mode))
         {
           motor_state = COMM_MOTORS_STARTING;
           Comm_SetPolicyState(true, requested_mode);
@@ -80,7 +142,7 @@ void Comm_Task(void const *argument)
         }
         else
         {
-          Comm_SetHipEnable(false);
+          Comm_SetHipEnable(Chassis_Off);
           rearm_required = true;
         }
         last_wake = xTaskGetTickCount();
@@ -95,7 +157,7 @@ void Comm_Task(void const *argument)
       Comm_SetPolicyState(true, requested_mode);
       CAN_Send_Msg(torque, hip_kd);
     }
-    else if (drive_requested && waiting_for_feedback)
+    else if (drive_requested && !start_changed && waiting_for_feedback)
     {
       /* Send zero-torque frames while waiting for DM8009 feedback + first policy tick
        * so command-driven DM8009 telemetry populates Control_ReadJointFeedback(). */
@@ -106,17 +168,30 @@ void Comm_Task(void const *argument)
     {
       /* Safe shutdown on switch-off, RC loss, motor timeout/fault, or stale policy/control. */
       Comm_SetPolicyState(false, Chassis_Off);
-      Comm_Info.Last_Chassis_Mode = Comm_Info.Chassis_Mode;
-      Comm_Info.Chassis_Mode = Chassis_Off;
       Comm_SendWheelCurrent(0, 0);
-      Comm_SetHipEnable(false);
+      Comm_SetHipEnable(Chassis_Off);
+      if (drive_requested && !start_changed && motor_state == COMM_MOTORS_STARTING)
+      {
+        Comm_RecordStartTimeout(hip_rx_start, wheel_rx_start);
+      }
       motor_state = COMM_MOTORS_OFF;
       rearm_required = drive_requested || !online;
       last_wake = xTaskGetTickCount();
     }
 
+    /* A send or IRQ may have failed during this iteration, even mid-enable. */
+    Comm_Info.CAN_Blocked_Mask = (uint8_t)BSP_FDCAN_Blocked();
+    if (Comm_Info.CAN_Blocked_Mask)
+    {
+      Comm_SetPolicyState(false, Chassis_Off);
+      motor_state = COMM_MOTORS_OFF;
+      rearm_required = true;
+    }
     Comm_Info.Last_Chassis_Mode = Comm_Info.Chassis_Mode;
     Comm_Info.Chassis_Mode = (motor_state == COMM_MOTORS_ACTIVE) ? requested_mode : Chassis_Off;
+    Comm_Info.Motor_State = motor_state;
+    Comm_Info.Requested_Mode = requested_mode;
+    Comm_Info.Rearm_Required = rearm_required;
 
     vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(COMM_PERIOD_MS));
   }
@@ -155,7 +230,7 @@ static Chassis_Mode_e Comm_SelectChassisMode(uint8_t s0, uint8_t s1)
     case 1U:
       return Chassis_Jump; /* 右上 + 左上：Normal 行驶（内建自动跌倒检测与 Recover 无缝切换） */
     case 3U:
-      return Chassis_Spin; /* 右上 + 左中：失能 */
+      return Chassis_Spin; /* 右上 + 左中：小陀螺 */
     case 2U:
       return Chassis_Off; /* 右上 + 左下：失能 */
     default:
@@ -193,7 +268,7 @@ static Chassis_Mode_e Comm_SelectChassisMode(uint8_t s0, uint8_t s1)
   }
 }
 
-static Chassis_Mode_e Comm_ReadRequestedMode(bool *online)
+static Chassis_Mode_e Comm_ReadRequestedMode(bool *online, bool *stable)
 {
   uint8_t s0;
   uint8_t s1;
@@ -202,6 +277,9 @@ static Chassis_Mode_e Comm_ReadRequestedMode(bool *online)
   *online = !remote_ctrl.rc_lost;
   s0 = remote_ctrl.DT7_rc.s[0];
   s1 = remote_ctrl.DT7_rc.s[1];
+  *stable = *online && remote_ctrl.switch_frames >= DT7_ARM_FRAMES &&
+            remote_ctrl.switch_last_ms - remote_ctrl.switch_since_ms >= DT7_ARM_STABLE_MS &&
+            HAL_GetTick() - remote_ctrl.switch_last_ms <= DT7_SWITCH_GAP_MS;
   taskEXIT_CRITICAL();
 
   if (!(*online))
@@ -211,12 +289,14 @@ static Chassis_Mode_e Comm_ReadRequestedMode(bool *online)
   return Comm_SelectChassisMode(s0, s1);
 }
 
-static bool Comm_SetHipEnable(bool enable)
+static bool Comm_SetHipEnable(Chassis_Mode_e target)
 {
+  const bool enable = target != Chassis_Off;
+  bool online, stable;
   for (size_t i = 0; i < sizeof Hip_Motor / sizeof Hip_Motor[0]; ++i)
   {
-    bool online;
-    if (enable && Comm_ReadRequestedMode(&online) == Chassis_Off)
+    if (enable && (BSP_FDCAN_Blocked() ||
+                   Comm_ReadRequestedMode(&online, &stable) != target || !stable))
     {
       return false;
     }
@@ -230,7 +310,8 @@ static bool Comm_SetHipEnable(bool enable)
       osDelay(HIP_ENABLE_SPACING_MS);
     }
   }
-  return true;
+  return !enable || (!BSP_FDCAN_Blocked() &&
+                     Comm_ReadRequestedMode(&online, &stable) == target && stable);
 }
 
 static int16_t Comm_TorqueToC620(float torque_nm)
@@ -274,12 +355,14 @@ static void CAN_Send_Msg(const float torque[ACTION_DIM], float hip_kd)
    * 将 MuJoCo +Y 约定的策略力矩转换回每个物理电机轴上的符号。
    * 注意：不要在这里单独对轮电机加负号，否则会与 Control_Task 反馈符号相反导致正反馈失控；
    * 如需反转轮电机方向，请统一修改 Config.h 中的 HW_MOTOR_SIGN_INIT[4..5]。 */
+  if (BSP_FDCAN_Blocked()) return;
   const float left_wheel_nm = torque[4] * Control_MotorSign[4];
   const float right_wheel_nm = torque[5] * Control_MotorSign[5];
   Comm_SendWheelCurrent(Comm_TorqueToC620(left_wheel_nm), Comm_TorqueToC620(right_wheel_nm));
 
   for (size_t i = 0; i < sizeof Hip_Motor / sizeof Hip_Motor[0]; ++i)
   {
+    if (BSP_FDCAN_Blocked()) return;
     const float hip_nm = torque[i] * Control_MotorSign[i];
     /* 激活态下在 DM8009 本地附加零延迟 MIT 阻尼 hip_kd（v_des=0, KP=0），
      * 阻尼项 -KD * dq 在任意正负号约定下均与转速反向，不改变力矩方向。 */

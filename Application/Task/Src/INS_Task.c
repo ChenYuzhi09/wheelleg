@@ -66,7 +66,7 @@ static float QuaternionEKF_P_Data[36] = {
  *        TIM3 ARR = 20000: KP=4000, KI=2, LimitIntegral=7500 (Iout_max=15000 = 75% duty),
  *        LimitOutput=16000 (80% duty) to eliminate steady-state error at 45 degC.
  */
-static float TemCtrl_PID_Param[PID_PARAMETER_NUM] = {4000.0f, 2.0f, 0.0f, 0.0f, 0.0f, 7500.0f, 16000.0f};
+static float TemCtrl_PID_Param[PID_PARAMETER_NUM] = {500.0f, 0.5f, 0.0f, 0.0f, 0.0f, 500.0f, 4000.0f};
 
 /**
  * @brief the structure that contains the Information of Temperature Control PID.
@@ -77,14 +77,14 @@ static uint32_t ins_last_cyccnt;
 static bool ins_dwt_ready;
 
 #if IMU_Calibration_ENABLE
-#define INS_CALIB_TEMP_TOL_C          0.25f
-#define INS_CALIB_TEMP_SETTLE_TICKS   5000U   /* 5 s thermal soak at IMU_TEMP_TARGET_C before bias sampling. */
-#define INS_CALIB_STEADY_SAMPLES      20000U  /* 20 s stationary sampling at 1 kHz. */
-#define INS_CALIB_SLOPE_MIN_SPAN_C    3.0f    /* Minimum temperature span required to fit temp slope. */
-#define INS_CALIB_SLOPE_MIN_SAMPLES   2000U
-#define INS_CALIB_SLOPE_MAX_ABS       0.002f  /* +/-0.002 rad/s/degC sanity clamp (~0.11 deg/s/degC). */
-#define INS_CALIB_STILL_ACCEL_TOL     0.6f    /* m/s^2 tolerance around GravityAccel. */
-#define INS_CALIB_STILL_GYRO_MAX      0.15f   /* rad/s raw gyro norm limit for stillness. */
+#define INS_CALIB_TEMP_TOL_C 0.25f
+#define INS_CALIB_TEMP_SETTLE_TICKS 5000U /* 5 s thermal soak at IMU_TEMP_TARGET_C before bias sampling. */
+#define INS_CALIB_STEADY_SAMPLES 20000U   /* 20 s stationary sampling at 1 kHz. */
+#define INS_CALIB_SLOPE_MIN_SPAN_C 3.0f   /* Minimum temperature span required to fit temp slope. */
+#define INS_CALIB_SLOPE_MIN_SAMPLES 2000U
+#define INS_CALIB_SLOPE_MAX_ABS 0.002f /* +/-0.002 rad/s/degC sanity clamp (~0.11 deg/s/degC). */
+#define INS_CALIB_STILL_ACCEL_TOL 0.6f /* m/s^2 tolerance around GravityAccel. */
+#define INS_CALIB_STILL_GYRO_MAX 0.15f /* rad/s raw gyro norm limit for stillness. */
 
 INS_CalibInfo_Typedef INS_Calib;
 
@@ -140,12 +140,8 @@ static bool INS_ComputeChassisYaw(const float quat[4], const float forward[3],
   const float w = quat[0], x = quat[1], y = quat[2], z = quat[3];
   const float ww = w * w, xx = x * x, yy = y * y, zz = z * z;
   /* Both projected components carry the same quaternion norm squared. */
-  const float world_x = (ww + xx - yy - zz) * forward[0]
-                        + 2.0f * (x * y - w * z) * forward[1]
-                        + 2.0f * (x * z + w * y) * forward[2];
-  const float world_y = 2.0f * (x * y + w * z) * forward[0]
-                        + (ww - xx + yy - zz) * forward[1]
-                        + 2.0f * (y * z - w * x) * forward[2];
+  const float world_x = (ww + xx - yy - zz) * forward[0] + 2.0f * (x * y - w * z) * forward[1] + 2.0f * (x * z + w * y) * forward[2];
+  const float world_y = 2.0f * (x * y + w * z) * forward[0] + (ww - xx + yy - zz) * forward[1] + 2.0f * (y * z - w * x) * forward[2];
   const float min_projection = 1.0e-3f * (ww + xx + yy + zz);
   if (world_x * world_x + world_y * world_y <= min_projection * min_projection)
   {
@@ -172,9 +168,9 @@ void INS_Task(void const *argument)
   const float cr = cosf(roll), sr = sinf(roll);
   /* RFU to FLU, followed by pitch and roll mounting trims. */
   const float body_rotation[3][3] = {
-    {0.0f,       sign * cp,        sp},
-    {-sign * cr,  sign * sr * sp, -sr * cp},
-    {-sign * sr, -sign * cr * sp,   cr * cp},
+      {0.0f, sign * cp, sp},
+      {-sign * cr, sign * sr * sp, -sr * cp},
+      {-sign * sr, -sign * cr * sp, cr * cp},
   };
 
   /* Infinite loop */
@@ -227,7 +223,7 @@ void INS_Task(void const *argument)
 
     float body_yaw_deg;
     const bool yaw_valid = gravity_valid &&
-        INS_ComputeChassisYaw(Quaternion_Info.quat, body_rotation[0], sign, &body_yaw_deg);
+                           INS_ComputeChassisYaw(Quaternion_Info.quat, body_rotation[0], sign, &body_yaw_deg);
 
     taskENTER_CRITICAL();
     memcpy(INS_Info.Accel, body_accel, sizeof(INS_Info.Accel));
@@ -471,7 +467,8 @@ static void INS_BenchCalib_Update(void)
       for (unsigned axis = 0; axis < 3U; ++axis)
       {
         double k = (n_ols * ins_calib_acc.ols_sum_xy[axis] -
-                    ins_calib_acc.ols_sum_x * ins_calib_acc.ols_sum_y[axis]) / denom;
+                    ins_calib_acc.ols_sum_x * ins_calib_acc.ols_sum_y[axis]) /
+                   denom;
         if (k > (double)INS_CALIB_SLOPE_MAX_ABS)
         {
           k = (double)INS_CALIB_SLOPE_MAX_ABS;

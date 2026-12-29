@@ -46,12 +46,12 @@ typedef struct
     float extension_velocity;
     float flight_start_elapsed;
     float air_time;
+    float touch_time; /* 连续有效触地证据 [s] */
     float root_at_thrust;
     float root_at_touch;
     float push_speed_xy;
     float stable_time;
     float est_vz;
-    float peak_vz;
     bool trigger_latched;
 } Policy_JumpState_t;
 

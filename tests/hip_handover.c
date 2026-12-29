@@ -15,24 +15,29 @@ int main(void) {
     motion = (RecoveryMotion){0};
     vel[2] = 0;
     gyro[0] = 3; gyro[2] = 4;
-    for (int i=0; i<608; i++) assert(RecoveryMotion_Update(&motion,q,vel,gyro,.001f));
+    const int safe_steps = (int)((1.8f * PI - 5.0f * CONTROL_PERIOD_S) / 0.005f);
+    for (int i=0; i<safe_steps; i++) assert(RecoveryMotion_Update(&motion,q,vel,gyro,.001f));
     assert(!RecoveryMotion_Update(&motion,q,vel,gyro,.001f));
     motion = (RecoveryMotion){0};
     gyro[0]=gyro[2]=0;
     motion.elapsed=RECOVER_TIMEOUT_S-.0005f;
     assert(!RecoveryMotion_Update(&motion,q,vel,gyro,.001f));
     s.kd = 1;
-    vel[0]=5;
+    vel[0]=3;
     for (int i=0;i<6;i++) tau[i]=30;
     Recovery_LimitTorque(&s,tau,vel,0);
     assert(fabsf(tau[0] - s.kd*vel[0] + RECOVER_SPEED_GAIN*vel[0]) < .001f);
     assert(tau[4] == 0 && tau[5] == 0);
+    vel[0]=5;
+    for (int i=0;i<6;i++) tau[i]=30;
+    Recovery_LimitTorque(&s,tau,vel,0);
+    assert(fabsf(tau[0] - s.kd*vel[0] + RECOVER_HIP_TORQUE) < .001f);
     for (int i=-94; i<=94; ++i) {
         vel[0]=.1f*i;
-        for (int j=-40;j<=40;++j) {
+        for (int j=-50;j<=50;++j) {
             for(int k=0;k<6;k++) tau[k]=(float)j;
             Recovery_LimitTorque(&s,tau,vel,.2f);
-            assert(fabsf(tau[0])<=25.001f && fabsf(tau[0]-vel[0])<=25.001f);
+            assert(fabsf(tau[0])<=RECOVER_HIP_TORQUE+0.001f && fabsf(tau[0]-vel[0])<=RECOVER_HIP_TORQUE+0.001f);
             if (fabsf(vel[0])>RECOVER_BRAKE_RAD_S) assert(tau[0]*vel[0]<=0);
         }
     }
@@ -47,7 +52,12 @@ int main(void) {
         kd=k; prev=t[0];
         if(i==19) printf("20 ms left front %.2f Nm\n",t[0]);
     }
-    assert(fabsf(kd-1)<.001f && fabsf(t[0]-38.55f)<.001f);
+    assert(fabsf(kd - HIP_MIT_JUMP_LOCAL_KD) < .001f && fabsf(t[0] - 38.55f) < .001f);
+    for (int i=0;i<120;++i) {
+        t[0]=38.55f; t[1]=t[2]=40; t[3]=6.61f;
+        kd=HipHandover_Update(&s,t,v,true,false,false,.001f);
+    }
+    assert(fabsf(kd - HIP_MIT_LOCAL_KD) < .001f);
     v[0]=20;
     HipHandover_Update(&s,t,v,true,false,true,.001f);
     assert(t[0]==0);

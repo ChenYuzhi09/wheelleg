@@ -22,6 +22,8 @@
 #include "motor.h"
 #include "policy_firmware.h"
 #include "INS_Task.h"
+#include "power_control.h"
+#include "referee_system.h"
 
 /* Hardware-to-MuJoCo (+Y left axis, URDF q=0) alignment tables configured in Config.h. */
 const float Control_MotorSign[ACTION_DIM] = HW_MOTOR_SIGN_INIT;
@@ -31,6 +33,17 @@ static bool control_torque_valid;
 static float control_hip_kd;
 static TickType_t control_torque_tick;
 static SupportForceHistory_t support_history;
+static PowerCtrl_TypeDef wheel_power_ctrl;
+
+void Control_ReadDrivePlan(float *load, float *limit_mps, float *cut_loss)
+{
+    taskENTER_CRITICAL();
+    *load = wheel_power_ctrl.drive_load;
+    *limit_mps = wheel_power_ctrl.drive_limit_mps;
+    *cut_loss = wheel_power_ctrl.cut_loss;
+    taskEXIT_CRITICAL();
+}
+volatile SupperCap_Info_Typedef SupperCap_Info;
 
 Control_SupportForce_Typedef Control_SupportForce;
 
@@ -41,44 +54,89 @@ void Control_Task(void const *argument)
 {
     (void)argument;
     Control_SupportForce_Init();
+    PowerCtrl_Init(&wheel_power_ctrl);
     TickType_t last_wake = xTaskGetTickCount();
     TickType_t previous_tick = last_wake;
     float action[ACTION_DIM];
     HipHandover handover = {0};
+    uint32_t follow_started_ms = 0;
+    bool follow_start = false;
     RecoveryMotion motion = {0};
     float position[ACTION_DIM];
     float velocity[ACTION_DIM];
-
+    /* 离线台架沿用 50 W / 60 J，不覆盖真实裁判数据。 */
+    uint32_t last_meter_sequence = 0;
     for (;;)
     {
         /* 每周期更新轮端法向支持力估计与离地检测（内部按 2 ms 节拍执行差分，与 DM8009 反馈率一致）。 */
         Control_SupportForce_Update();
 
         float torque[ACTION_DIM] = {0};
+        float demand = 0.0f;
+        float drive_limit_mps = 0.0f;
         bool jump_active = false;
         /* Only compute closed-loop torques while Comm_Task has armed the chassis
          * and both policy actions and all 6 motor feedbacks are fresh and fault-free. */
         bool recovering = false, waiting = false;
-        const bool armed = Comm_ReadPolicyState(NULL);
+        Chassis_Mode_e mode;
+        const bool armed = Comm_ReadPolicyState(&mode);
         bool valid = armed && Policy_ReadLatestAction(action, &jump_active, &recovering, &waiting) &&
                      Control_ReadJointFeedback(position, velocity);
         const TickType_t now = xTaskGetTickCount();
         const float dt = (float)(now - previous_tick) / (float)configTICK_RATE_HZ;
         previous_tick = now;
-        if (!armed || (valid && !recovering && !motion.stopped)) motion = (RecoveryMotion){0};
-        if (valid && recovering) {
+        if (!armed || (valid && !recovering && !motion.stopped))
+            motion = (RecoveryMotion){0};
+        if (valid && recovering)
+        {
             float gyro[3];
             taskENTER_CRITICAL();
             memcpy(gyro, INS_Info.Gyro, sizeof gyro);
             taskEXIT_CRITICAL();
-            if (dt >= CONTROL_TORQUE_TIMEOUT_MS * .001f) motion.stopped = true;
+            if (dt >= CONTROL_TORQUE_TIMEOUT_MS * .001f)
+                motion.stopped = true;
             valid = RecoveryMotion_Update(&motion, position, velocity, gyro, dt);
         }
         valid = valid && !motion.stopped;
-        if (waiting) motion.age = 0;
+        if (waiting)
+            motion.age = 0;
         if (valid && !waiting)
         {
             policy_motor_torque(torque, action, position, velocity);
+            /* 双轮功率控制（仅约束轮电机 torque[4..5]，不干预髋关节 torque[0..3]）。 */
+            taskENTER_CRITICAL();
+            const float ref_limit_w = Referee_System_Info.robot_status.chassis_power_limit;
+            const float buf_energy_j = Referee_System_Info.power_heat_data.buffer_energy;
+            const SupperCap_Info_Typedef meter = SupperCap_Info;
+            taskEXIT_CRITICAL();
+
+            const bool meter_ok = meter.wheels_fresh &&
+                                  HAL_GetTick() - meter.received_ms <= POWER_METER_MAX_AGE_MS && isfinite(meter.Power);
+            if (meter.sequence != last_meter_sequence)
+            {
+                last_meter_sequence = meter.sequence;
+                if (meter_ok)
+                {
+                    /* 同一物理轴下电流和速度的符号一致，不需要策略坐标变换。 */
+                    float tau[2], omega[2];
+                    for (unsigned i = 0; i < 2; ++i)
+                    {
+                        tau[i] = meter.current_raw[i] * (M3508_OUTPUT_TORQUE_PER_AMP / C620_COMMANDS_PER_AMP);
+                        omega[i] = meter.wheel_rpm[i] * RPM_TO_RAD;
+                    }
+                    PowerCtrl_Observe(&wheel_power_ctrl, tau, omega, meter.Power, POWER_METER_WHEELS_ONLY);
+                }
+            }
+            SupperCap_Info.Buffer_Energy = ref_limit_w > 0 ? buf_energy_j : 60.0f;
+            PowerCtrl_Limit(&wheel_power_ctrl, &torque[4], &velocity[4],
+                            ref_limit_w > 0 ? ref_limit_w : 80.0f,
+                            SupperCap_Info.Buffer_Energy);
+            /* 限幅前需求和新鲜的双轮电功率取较大值，掉线后只使用模型。
+             * 前端预算随 RLS 和缓冲能量变化，不向后端传递降额后的功率。 */
+            const float raw = wheel_power_ctrl.est_power_raw_w;
+            const float power = (meter_ok && POWER_METER_WHEELS_ONLY) ? fmaxf(raw, meter.Power) : raw;
+            demand = clamp(power / wheel_power_ctrl.max_power_w, 0.0f, 1.25f);
+            drive_limit_mps = PowerCtrl_CruiseLimit(&wheel_power_ctrl, WHEEL_RADIUS_M);
             /* Reject any non-finite torque before publishing to CAN TX. */
             for (size_t i = 0; i < ACTION_DIM; ++i)
             {
@@ -91,9 +149,43 @@ void Control_Task(void const *argument)
             }
         }
 
+        /* Bound only initial Follow feedforward. Local damping stays active.
+         * Start at the first valid action, not at the enable request. */
+        if (!valid || recovering || mode != Chassis_Follow)
+            follow_start = false;
+        else if (!handover.initialized)
+        {
+            follow_start = true;
+            follow_started_ms = HAL_GetTick();
+        }
+        if (follow_start)
+        {
+            const uint32_t elapsed = HAL_GetTick() - follow_started_ms;
+            const float limit = FOLLOW_START_HIP_NM_S * (elapsed + 1U) * .001f;
+            for (unsigned i = 0; i < 4; ++i)
+                torque[i] = clamp(torque[i], -limit, limit);
+            if (elapsed >= 100U)
+                follow_start = false;
+        }
         const float kd = HipHandover_Update(&handover, torque, velocity, valid, jump_active, recovering, dt);
-        if (valid && recovering) Recovery_LimitTorque(&handover, torque, velocity, motion.age);
+        if (valid && recovering)
+            Recovery_LimitTorque(&handover, torque, velocity, motion.age);
         taskENTER_CRITICAL();
+        /* 按控制周期统计需求，避免 50 Hz 策略只看到瞬间的功率尖峰。 */
+        if (valid && !waiting && !recovering && !jump_active &&
+            isfinite(wheel_power_ctrl.est_power_raw_w) && wheel_power_ctrl.max_power_w > 0.0f)
+        {
+            wheel_power_ctrl.drive_limit_mps = drive_limit_mps;
+            const float alpha = dt / (0.04f + dt);
+            wheel_power_ctrl.drive_load += alpha * (demand - wheel_power_ctrl.drive_load);
+            wheel_power_ctrl.cut_loss += alpha * (1.0f - wheel_power_ctrl.torque_scale - wheel_power_ctrl.cut_loss);
+        }
+        else
+        {
+            wheel_power_ctrl.drive_limit_mps = 0.0f;
+            wheel_power_ctrl.drive_load = 0.0f;
+            wheel_power_ctrl.cut_loss = 0.0f;
+        }
         memcpy(Policy_Info.torque, torque, sizeof Policy_Info.torque);
         control_torque_valid = valid;
         control_hip_kd = kd;
@@ -102,7 +194,7 @@ void Control_Task(void const *argument)
         vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(CONTROL_PERIOD_MS));
     }
 }
-
+/* 读取最新关节位置/速度反馈，若返回 true 则 position[ACTION_DIM] 与 velocity[ACTION_DIM] 已更新且有效。 */
 bool Control_ReadJointFeedback(float position[ACTION_DIM], float velocity[ACTION_DIM])
 {
     bool fresh = true;
