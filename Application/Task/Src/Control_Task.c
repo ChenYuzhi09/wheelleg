@@ -431,7 +431,7 @@ static void Control_SupportForce_Update(void)
                              ins_gravity[1] * ins_accel[1] +
                              ins_gravity[2] * ins_accel[2]) /
                                    sqrtf(g_norm_sq) -
-                               SUPPORT_GRAVITY_M_S2
+                               GravityAccel
                          : 0.0f;
 
     /* Read chassis pitch (nose-down positive) and pitch rate from FLU vectors. */
@@ -528,7 +528,7 @@ static void Control_SupportForce_Update(void)
                                 length * angle_acc * sn + length * rate * rate * cs;
         const float wheel_mass = (side == 0U) ? SUPPORT_LEFT_WHEEL_MASS_KG : SUPPORT_RIGHT_WHEEL_MASS_KG;
         const float fn = force * cs - torque * sn / length +
-                         wheel_mass * (SUPPORT_GRAVITY_M_S2 + wheel_acc);
+                         wheel_mass * (GravityAccel + wheel_acc);
 
         out.length_accel[side] = length_acc;
         out.swing_accel[side] = angle_acc;

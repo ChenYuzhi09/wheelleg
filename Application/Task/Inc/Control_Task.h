@@ -38,7 +38,6 @@ extern const float Control_HipZeroOffsetRad[4];
  *       alpha2 (A 大腿 / 后髋) = q_rear  + 3.5880 rad
  *   - 气弹簧采用实车标定的仿射推力模型 F(s) = 445.0 + 2850.0 * max(0, s_ext - s)（与 robot_v2.1.xml 一致）；
  *     若需退回 CHASSMIS 恒推力 450 N 模型，将 PRELOAD 改为 450.0f、K 改为 0.0f 即可。 */
-#define SUPPORT_GRAVITY_M_S2 9.8035f
 #define SUPPORT_LINK_ACTIVE_M 0.215f
 #define SUPPORT_LINK_PASSIVE_M 0.254f
 #define SUPPORT_FRONT_ANGLE_OFFSET_RAD 2.4110f

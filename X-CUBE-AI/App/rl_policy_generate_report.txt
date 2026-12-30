@@ -1,21 +1,21 @@
 ST Edge AI Core v2.2.0-20266 2adc00962
-Created date          : 2026-12-15 20:21:46
-Parameters            : generate --target stm32h7 --name rl_policy -m D:/All_Documents/Work/rl_model/2026-1214-model/policy.onnx --compression none --verbosity 1 --workspace C:/Users/20504/AppData/Local/Temp/mxAI_workspace1518934147660014693468365630966097 --output C:/Users/20504/.stm32cubemx/rl_policy_output
+Created date          : 2026-12-30 18:27:52
+Parameters            : generate --target stm32h7 --name rl_policy -m D:/All_Documents/Work/rl_model/1230-supermimic_v3/model.onnx --compression none --verbosity 1 -O time --workspace C:/Users/20504/AppData/Local/Temp/mxAI_workspace7775927428452005298482085733311940 --output C:/Users/20504/.stm32cubemx/rl_policy_output
 
 Exec/report summary (generate)
 ------------------------------------------------------------------------------------------------------------
-model file         :   D:\All_Documents\Work\rl_model\2026-1214-model\policy.onnx                           
+model file         :   D:\All_Documents\Work\rl_model\1230-supermimic_v3\model.onnx                         
 type               :   onnx                                                                                 
 c_name             :   rl_policy                                                                            
 compression        :   none                                                                                 
 options            :   allocate-inputs, allocate-outputs                                                    
-optimization       :   balanced                                                                             
+optimization       :   time                                                                                 
 target/series      :   stm32h7                                                                              
-workspace dir      :   C:\Users\20504\AppData\Local\Temp\mxAI_workspace1518934147660014693468365630966097   
+workspace dir      :   C:\Users\20504\AppData\Local\Temp\mxAI_workspace7775927428452005298482085733311940   
 output dir         :   C:\Users\20504\.stm32cubemx\rl_policy_output                                         
 model_fmt          :   float                                                                                
-model_name         :   policy                                                                               
-model_hash         :   0xb94b6be00497655bc25ac9bc52cd7983                                                   
+model_name         :   model                                                                                
+model_hash         :   0xf0c2069f078be01a2d590b30ab236652                                                   
 params #           :   21,942 items (85.71 KiB)                                                             
 ------------------------------------------------------------------------------------------------------------
 input 1/1          :   'observation', f32(1x35), 140 Bytes, activations                                     
@@ -27,7 +27,7 @@ ram (total)        :   896 B (896 B) = 896 + 0 + 0
 ------------------------------------------------------------------------------------------------------------
 (*) 'input'/'output' buffers are allocated in the activations buffer
 
-Model name - policy
+Model name - model
 ------ ------------------------------------- -------------- --------------- -------- ------------------ --- --------------- ------------------ ------------------ 
 m_id   layer (type,original)                 oshape         param/size          macc       connected to   | c_size          c_macc             c_type             
 ------ ------------------------------------- -------------- --------------- -------- ------------------ --- --------------- ------------------ ------------------ 
@@ -73,7 +73,7 @@ model/c-model: macc=25,206/24,934 -272(-1.1%) weights=87,768/87,768  activations
 
 Generated C-graph summary
 ------------------------------------------------------------------------------------------------------------------------
-model name            : policy
+model name            : model
 c-name                : rl_policy
 c-node #              : 7
 c-array #             : 16
