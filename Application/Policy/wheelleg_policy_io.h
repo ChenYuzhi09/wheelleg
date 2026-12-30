@@ -15,9 +15,14 @@ typedef struct {
 } PolicyFrame;
 
 bool WheellegPolicy_Step(PolicyPipeline *pipeline, const PolicyFrame *frame);
+void Wheelleg_NormalTail(float tail[7]);
+void Wheelleg_GyroTail(float tail[7], float speed, float heading, float yaw);
+void Wheelleg_JumpTail(float tail[7], float scaled_target, float state_time);
 
 extern const PolicyCodec Policy_WheellegCodec;
+#ifdef CUBE_AI_DEFAULT_MODEL
 extern const PolicyDefinition Policy_Default;
+#endif
 
 
 #endif

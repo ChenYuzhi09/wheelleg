@@ -1,4 +1,8 @@
 #include "wheelleg_policy_io.h"
+#include <string.h>
+
+#define GYRO_FRAME_COMMAND 1
+#define NORMAL_FLAG_IDX 28
 #define CMD_LIMIT 100.0f
 #define HEIGHT_SCALE 5.0f
 #define HEIGHT_LIMIT 1.0f
@@ -43,7 +47,39 @@ const PolicyCodec Policy_WheellegCodec = {
     .inputs = &input, .input_count = 1, .outputs = &output, .output_count = 1,
     .action_bytes = ACTION_DIM * sizeof(float), .encode = encode, .decode = decode,
 };
+#ifdef CUBE_AI_DEFAULT_MODEL
 const PolicyDefinition Policy_Default = {&CUBE_AI_DEFAULT_MODEL, &Policy_WheellegCodec};
+#endif
+
+void Wheelleg_NormalTail(float tail[7])
+{
+    memset(tail, 0, 7 * sizeof(float));
+    tail[0] = 1.0f;
+}
+
+void Wheelleg_GyroTail(float tail[7], float speed, float heading, float yaw)
+{
+    float joint = -yaw;
+    if (GYRO_FRAME_COMMAND) {
+        if (speed > 0.0f) joint += heading;
+        heading = 0.0f;
+    }
+    tail[0] = 0.0f;
+    tail[1] = 1.0f;
+    tail[2] = speed;
+    tail[3] = sinf(heading);
+    tail[4] = cosf(heading);
+    tail[5] = sinf(joint);
+    tail[6] = cosf(joint);
+}
+
+void Wheelleg_JumpTail(float tail[7], float scaled_target, float state_time)
+{
+    memset(tail, 0, 7 * sizeof(float));
+    tail[4] = 1.0f;
+    tail[5] = scaled_target;
+    tail[6] = state_time;
+}
 
 bool WheellegPolicy_Step(PolicyPipeline *pipeline, const PolicyFrame *frame)
 {

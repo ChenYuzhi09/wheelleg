@@ -1,21 +1,21 @@
 ST Edge AI Core v2.2.0-20266 2adc00962
-Created date          : 2026-12-06 20:18:43
-Parameters            : generate --target stm32h7 --name rl_policy -m D:/All_Documents/Work/rl_model/2026-1206-model/policy_student.onnx --compression none --verbosity 1 -O time --workspace C:/Users/20504/AppData/Local/Temp/mxAI_workspace3495014215428006705306873312575814 --output C:/Users/20504/.stm32cubemx/network_output
+Created date          : 2026-12-15 20:21:46
+Parameters            : generate --target stm32h7 --name rl_policy -m D:/All_Documents/Work/rl_model/2026-1214-model/policy.onnx --compression none --verbosity 1 --workspace C:/Users/20504/AppData/Local/Temp/mxAI_workspace1518934147660014693468365630966097 --output C:/Users/20504/.stm32cubemx/rl_policy_output
 
 Exec/report summary (generate)
 ------------------------------------------------------------------------------------------------------------
-model file         :   D:\All_Documents\Work\rl_model\2026-1206-model\policy_student.onnx                   
+model file         :   D:\All_Documents\Work\rl_model\2026-1214-model\policy.onnx                           
 type               :   onnx                                                                                 
 c_name             :   rl_policy                                                                            
 compression        :   none                                                                                 
 options            :   allocate-inputs, allocate-outputs                                                    
-optimization       :   time                                                                                 
+optimization       :   balanced                                                                             
 target/series      :   stm32h7                                                                              
-workspace dir      :   C:\Users\20504\AppData\Local\Temp\mxAI_workspace3495014215428006705306873312575814   
-output dir         :   C:\Users\20504\.stm32cubemx\network_output                                           
+workspace dir      :   C:\Users\20504\AppData\Local\Temp\mxAI_workspace1518934147660014693468365630966097   
+output dir         :   C:\Users\20504\.stm32cubemx\rl_policy_output                                         
 model_fmt          :   float                                                                                
-model_name         :   policy_student                                                                       
-model_hash         :   0x7a4198c5e53508e6f62b696e04bda199                                                   
+model_name         :   policy                                                                               
+model_hash         :   0xb94b6be00497655bc25ac9bc52cd7983                                                   
 params #           :   21,942 items (85.71 KiB)                                                             
 ------------------------------------------------------------------------------------------------------------
 input 1/1          :   'observation', f32(1x35), 140 Bytes, activations                                     
@@ -27,7 +27,7 @@ ram (total)        :   896 B (896 B) = 896 + 0 + 0
 ------------------------------------------------------------------------------------------------------------
 (*) 'input'/'output' buffers are allocated in the activations buffer
 
-Model name - policy_student
+Model name - policy
 ------ ------------------------------------- -------------- --------------- -------- ------------------ --- --------------- ------------------ ------------------ 
 m_id   layer (type,original)                 oshape         param/size          macc       connected to   | c_size          c_macc             c_type             
 ------ ------------------------------------- -------------- --------------- -------- ------------------ --- --------------- ------------------ ------------------ 
@@ -73,7 +73,7 @@ model/c-model: macc=25,206/24,934 -272(-1.1%) weights=87,768/87,768  activations
 
 Generated C-graph summary
 ------------------------------------------------------------------------------------------------------------------------
-model name            : policy_student
+model name            : policy
 c-name                : rl_policy
 c-node #              : 7
 c-array #             : 16
@@ -208,11 +208,11 @@ macc=24,934 weights=87,768 act=896 ram_io=0
 
 
 Generated files (7)
--------------------------------------------------------------------- 
-C:\Users\20504\.stm32cubemx\network_output\rl_policy_data_params.h   
-C:\Users\20504\.stm32cubemx\network_output\rl_policy_data_params.c   
-C:\Users\20504\.stm32cubemx\network_output\rl_policy_data.h          
-C:\Users\20504\.stm32cubemx\network_output\rl_policy_data.c          
-C:\Users\20504\.stm32cubemx\network_output\rl_policy_config.h        
-C:\Users\20504\.stm32cubemx\network_output\rl_policy.h               
-C:\Users\20504\.stm32cubemx\network_output\rl_policy.c               
+---------------------------------------------------------------------- 
+C:\Users\20504\.stm32cubemx\rl_policy_output\rl_policy_data_params.h   
+C:\Users\20504\.stm32cubemx\rl_policy_output\rl_policy_data_params.c   
+C:\Users\20504\.stm32cubemx\rl_policy_output\rl_policy_data.h          
+C:\Users\20504\.stm32cubemx\rl_policy_output\rl_policy_data.c          
+C:\Users\20504\.stm32cubemx\rl_policy_output\rl_policy_config.h        
+C:\Users\20504\.stm32cubemx\rl_policy_output\rl_policy.h               
+C:\Users\20504\.stm32cubemx\rl_policy_output\rl_policy.c               

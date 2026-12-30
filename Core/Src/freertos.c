@@ -138,9 +138,7 @@ void MX_FREERTOS_Init(void) {
   Start_Detect_TaskHandle = osThreadCreate(osThread(Start_Detect_Task), NULL);
 
   /* definition and creation of Start_PolicyTask */
-  /* Run at osPriorityNormal (matching Comm_Task) so 50 Hz NN inference is not
-   * starved below all other tasks while INS (High) and Control (AboveNormal) stay preemptive. */
-  osThreadStaticDef(Start_PolicyTask, Policy_Task, osPriorityNormal, 0, 2048, Policy_TaskBuffer, &Policy_TaskControlBlock);
+  osThreadStaticDef(Start_PolicyTask, Policy_Task, osPriorityBelowNormal, 0, 2048, Policy_TaskBuffer, &Policy_TaskControlBlock);
   Start_PolicyTaskHandle = osThreadCreate(osThread(Start_PolicyTask), NULL);
 
   /* USER CODE BEGIN RTOS_THREADS */

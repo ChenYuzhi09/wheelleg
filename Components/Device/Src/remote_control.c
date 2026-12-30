@@ -71,6 +71,17 @@ void DT7_DBUS_TO_RC(volatile const uint8_t* sbus_buf, Remote_Info_Typedef* remot
     {
         remote_ctrl->DT7_rc.ch[i] = ch[i];
     }
+    /* Count actual DBUS frames, never repeated 2 ms reads of one frame. */
+    const uint32_t now = HAL_GetTick();
+    if (remote_ctrl->rc_lost || !remote_ctrl->switch_frames ||
+        now - remote_ctrl->switch_last_ms > DT7_SWITCH_GAP_MS ||
+        remote_ctrl->DT7_rc.s[0] != s0 || remote_ctrl->DT7_rc.s[1] != s1)
+    {
+        remote_ctrl->switch_frames = 0;
+        remote_ctrl->switch_since_ms = now;
+    }
+    if (remote_ctrl->switch_frames < UINT8_MAX) ++remote_ctrl->switch_frames;
+    remote_ctrl->switch_last_ms = now;
     remote_ctrl->DT7_rc.s[0] = s0;
     remote_ctrl->DT7_rc.s[1] = s1;
 

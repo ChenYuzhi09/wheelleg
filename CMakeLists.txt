@@ -83,6 +83,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
 
     # Controllers and algorithms
     Components/Controller/Src/pid.c
+    Components/Controller/Src/power_control.c
         Components/Controller/Src/trajectory_limiter.c
     Components/Algorithm/Src/kalman_filter.c
     Components/Algorithm/Src/quaternion.c

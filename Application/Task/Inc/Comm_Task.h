@@ -2,6 +2,7 @@
 #define CAN_TASK_H
 
 #include <stdbool.h>
+#include <stdint.h>
 
 typedef enum
 {
@@ -24,15 +25,24 @@ typedef struct
     Chassis_Mode_e Chassis_Mode;
     Chassis_Mode_e Last_Chassis_Mode;
     Comm_MotorState Motor_State;
+    Chassis_Mode_e Requested_Mode;
+    bool Rearm_Required;
+    uint8_t CAN_Blocked_Mask; /* bit 0 hips, bit 1 wheels */
+    uint32_t Start_Attempts;
+    uint32_t Start_Timeouts;
+    /* Last startup timeout, retained through OFF. Bits 0..3 hips, 4..5 wheels. */
+    uint8_t Last_Start_Stale_Mask;
+    uint8_t Last_Start_Hip_Fault_Mask;
+    uint32_t Last_Start_Hip_Rx;
+    uint32_t Last_Start_Wheel_Rx;
 } Comm_Info_Typedef;
 
 extern Comm_Info_Typedef Comm_Info;
 
-/* Returns true while Comm_Task has armed the chassis (starting or active),
- * telling Policy_Task and Control_Task when to run closed-loop inference. */
+/* Read the armed status and active mode together. Mode may be NULL. */
+bool Comm_ReadPolicyState(Chassis_Mode_e *mode);
 bool Comm_IsPolicyArmed(void);
 bool Comm_CanResetPolicy(void);
-/* 返回当前已武装的底盘模式（包含启动中与已激活，用于策略在首个周期即无缝对齐模式）。 */
 Chassis_Mode_e Comm_GetActiveMode(void);
 
 #endif

@@ -214,10 +214,10 @@ static bool QuaternionEKF_ChiSqrtTest(KalmanFilter_Info_TypeDef* KF)
     KF->Mat.Cache_Matrix[0].numCols = 1;
     KF->MatStatus = Matrix_Multiply(&KF->Mat.Cache_Matrix[1], &KF->Mat.Cache_Vector[1], &KF->Mat.Cache_Matrix[0]);
 
-    // Cache_Vector[0] = (z(k) - h(Xhatminus)'
+    // Cache_Vector[0] = (z(k) - h(Xhatminus))'
     KF->Mat.Cache_Vector[0].numRows = 1;
-    KF->Mat.Cache_Vector[0].numCols = KF->Mat.Cache_Matrix[1].numRows;
-    KF->MatStatus = Matrix_Transpose(&KF->Mat.Cache_Matrix[1], &KF->Mat.Cache_Vector[0]);
+    KF->Mat.Cache_Vector[0].numCols = KF->Mat.Cache_Vector[1].numRows;
+    KF->MatStatus = Matrix_Transpose(&KF->Mat.Cache_Vector[1], &KF->Mat.Cache_Vector[0]);
 
     // ChiSquare_Matrix = (z(k) - h(Xhatminus)'��inverse(H��Pminus��HT + R)��(z(k) - h(Xhatminus)) */
     KF->MatStatus = Matrix_Multiply(&KF->Mat.Cache_Vector[0], &KF->Mat.Cache_Matrix[0],
@@ -373,9 +373,42 @@ static void QuaternionEKF_xhat_Update(KalmanFilter_Info_TypeDef* KF)
         VAL_LIMIT(KF->Data.Cache_Vector[0][4], -1e-2f*KF->dt, 1e-2f*KF->dt);
         VAL_LIMIT(KF->Data.Cache_Vector[0][5], -1e-2f*KF->dt, 1e-2f*KF->dt);
     }
-    KF->Data.Cache_Vector[0][3] = 0;
+
+    /* Project quaternion correction orthogonal to world-Z yaw tangent
+     * t_yaw = [-q3, -q2, q1, q0]^T so accelerometer updates never inject yaw drift
+     * at any heading angle (including continuous 360 deg spin). */
+    const float q0 = KF->Data.Xhatminus[0];
+    const float q1 = KF->Data.Xhatminus[1];
+    const float q2 = KF->Data.Xhatminus[2];
+    const float q3 = KF->Data.Xhatminus[3];
+    const float q_norm_sq = q0 * q0 + q1 * q1 + q2 * q2 + q3 * q3;
+    if (q_norm_sq > 1.0e-6f)
+    {
+        const float yaw_proj = (-q3 * KF->Data.Cache_Vector[0][0]
+                                - q2 * KF->Data.Cache_Vector[0][1]
+                                + q1 * KF->Data.Cache_Vector[0][2]
+                                + q0 * KF->Data.Cache_Vector[0][3]) / q_norm_sq;
+        KF->Data.Cache_Vector[0][0] -= yaw_proj * (-q3);
+        KF->Data.Cache_Vector[0][1] -= yaw_proj * (-q2);
+        KF->Data.Cache_Vector[0][2] -= yaw_proj * q1;
+        KF->Data.Cache_Vector[0][3] -= yaw_proj * q0;
+    }
 
     KF->MatStatus = Matrix_Add(&KF->Mat.Xhatminus, &KF->Mat.Cache_Vector[0], &KF->Mat.Xhat);
+
+    /* Keep posteriori quaternion unit-normalized before Euler extraction. */
+    const float xhat_norm_sq = KF->Data.Xhat[0] * KF->Data.Xhat[0]
+                             + KF->Data.Xhat[1] * KF->Data.Xhat[1]
+                             + KF->Data.Xhat[2] * KF->Data.Xhat[2]
+                             + KF->Data.Xhat[3] * KF->Data.Xhat[3];
+    if (xhat_norm_sq > 1.0e-6f)
+    {
+        const float inv_norm = Fast_InverseSqrt(xhat_norm_sq);
+        KF->Data.Xhat[0] *= inv_norm;
+        KF->Data.Xhat[1] *= inv_norm;
+        KF->Data.Xhat[2] *= inv_norm;
+        KF->Data.Xhat[3] *= inv_norm;
+    }
 }
 
 static float Fast_InverseSqrt(float x)

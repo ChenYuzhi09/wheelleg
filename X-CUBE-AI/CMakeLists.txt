@@ -3,6 +3,11 @@ set(CUBE_AI_MODEL_DIR "${CMAKE_CURRENT_SOURCE_DIR}/App" CACHE PATH "CubeAI gener
 set(CUBE_AI_RUNTIME_DIR "${PROJECT_SOURCE_DIR}/Middlewares/ST/AI" CACHE PATH "CubeAI runtime directory")
 set(CUBE_AI_RUNTIME_LIBRARY "NetworkRuntime1020_CM7_GCC.a" CACHE STRING "CubeAI archive filename under the runtime Lib directory")
 
+add_library(policy_pipeline STATIC policy_pipeline.c policy_io.c)
+target_link_libraries(policy_pipeline PUBLIC m)
+target_include_directories(policy_pipeline PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(${CMAKE_PROJECT_NAME} policy_pipeline)
+
 if(CUBE_AI_MODEL STREQUAL "")
     return()
 endif()
@@ -42,8 +47,3 @@ endfunction()
 
 cube_ai_add_model("${CUBE_AI_MODEL}" "${CUBE_AI_MODEL_DIR}")
 add_library(cube_ai ALIAS cube_ai_${CUBE_AI_MODEL})
-
-add_library(policy_pipeline STATIC policy_pipeline.c policy_io.c)
-target_link_libraries(policy_pipeline PUBLIC m)
-target_include_directories(policy_pipeline PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
-target_link_libraries(${CMAKE_PROJECT_NAME} policy_pipeline)

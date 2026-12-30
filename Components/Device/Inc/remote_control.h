@@ -27,6 +27,7 @@
 #include <string.h>
 /* Exported defines -----------------------------------------------------------*/
 
+#define DT7_SWITCH_GAP_MS 30U
 #define DJI_DBUS_FRAME_LENGTH               18U
 #define AT9S_SBUS_FRAME_LENGTH              25U
 
@@ -175,6 +176,9 @@ typedef struct
 
     bool rc_lost; /*!< lost flag */
     uint8_t online_cnt; /*!< online count */
+    uint8_t switch_frames; /* consecutive valid DT7 frames with the same pair */
+    uint32_t switch_since_ms;
+    uint32_t switch_last_ms;
 } Remote_Info_Typedef;
 
 /* Exported variables ---------------------------------------------------------*/

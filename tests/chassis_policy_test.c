@@ -13,9 +13,20 @@
 Remote_Info_Typedef remote_ctrl;
 INS_Info_Typedef INS_Info;
 static bool armed;
+bool Comm_ReadPolicyState(Chassis_Mode_e *mode)
+{
+    if (mode) *mode = Chassis_Follow;
+    return armed;
+}
 bool Comm_IsPolicyArmed(void) { return armed; }
-Chassis_Mode_e Comm_GetActiveMode(void) { return Chassis_Follow; }
+Chassis_Mode_e Comm_GetActiveMode(void) { return armed ? Chassis_Follow : Chassis_Off; }
 bool Detect_IsFallen(void) { return false; }
+void Control_ReadDrivePlan(float *load, float *limit_mps, float *cut_loss)
+{
+    *load = 0.0f;
+    *limit_mps = POLICY_MAX_VX_MPS;
+    *cut_loss = 0.0f;
+}
 bool Control_ReadJointFeedback(float position[ACTION_DIM], float velocity[ACTION_DIM])
 {
     memset(position, 0, ACTION_DIM * sizeof(float));
@@ -36,6 +47,8 @@ bool Comm_CanResetPolicy(void) { return disarmed; }
 static unsigned calls;
 static bool interrupt_run;
 static bool invalid_output;
+static float last_expected[ACTION_DIM];
+static float last_prev0;
 static CubeAi_Status init_ok(void) { return CUBE_AI_OK; }
 static CubeAi_Status infer(const CubeAi_Input *in, size_t ni, const CubeAi_Output *out, size_t no)
 {
@@ -43,7 +56,11 @@ static CubeAi_Status infer(const CubeAi_Input *in, size_t ni, const CubeAi_Outpu
     ++calls;
     const float *obs = in->data;
     float *action = out->data;
-    for (size_t i = 0; i < ACTION_DIM; ++i) action[i] = obs[0] + obs[22] + (float)i;
+    last_prev0 = obs[22];
+    for (size_t i = 0; i < ACTION_DIM; ++i) {
+        action[i] = obs[0] + obs[22] + (float)i;
+        last_expected[i] = action[i];
+    }
     if (invalid_output) action[ACTION_DIM - 1] = NAN;
     if (interrupt_run) Policy_EmergencyStop();
     return CUBE_AI_OK;
@@ -56,11 +73,18 @@ const CubeAi_Model CUBE_AI_DEFAULT_MODEL = {.init = init_ok, .run = infer, .info
 const CubeAi_Model alternate_model = {.init = init_ok, .run = infer, .info = &info};
 static const PolicyDefinition other = {&alternate_model, &Policy_WheellegCodec};
 
+static void assert_expected_action(const float action[ACTION_DIM])
+{
+    for (size_t i = 0; i < ACTION_DIM; ++i)
+        assert(fabsf(action[i] - last_expected[i]) < 1e-6f);
+}
+
 /* At each yield the real task has finished one full policy cycle. */
 void vTaskDelayUntil(TickType_t *wake, TickType_t period)
 {
     static unsigned cycle;
     static uint32_t before_stop;
+    static float first_action0;
     float action[ACTION_DIM];
     assert(period == pdMS_TO_TICKS(POLICY_PERIOD_MS));
     switch (++cycle) {
@@ -69,19 +93,26 @@ void vTaskDelayUntil(TickType_t *wake, TickType_t period)
         armed = true;
         break;
     case 2:
-        assert(Policy_ReadLatestAction(action));
-        for (size_t i = 0; i < ACTION_DIM; ++i)
-            assert(action[i] == POLICY_MAX_VX_MPS + (float)i);
+        assert(calls == 1 && Policy_ReadLatestAction(action));
+        assert_expected_action(action);
+        assert(last_prev0 == 0.0f);
+        /* main's power planner ramps vx from standstill rather than jumping. */
+        assert(Policy_Info.command[0] > 0.0f && Policy_Info.command[0] < POLICY_MAX_VX_MPS);
+        first_action0 = action[0];
         break;
     case 3:
-        assert(Policy_ReadLatestAction(action) && action[0] == 2 * POLICY_MAX_VX_MPS);
+        assert(Policy_ReadLatestAction(action));
+        assert_expected_action(action);
+        assert(last_prev0 == first_action0); /* final post-processed action feeds history */
         policy_test_tick += POLICY_ACTION_TIMEOUT_MS;
         assert(!Policy_ReadLatestAction(action));
         assert(Policy_RequestSwitch(&other));
         break;
     case 4:
         assert(Policy_GetActive() == &other);
-        assert(Policy_ReadLatestAction(action) && action[0] == POLICY_MAX_VX_MPS);
+        assert(Policy_ReadLatestAction(action));
+        assert_expected_action(action);
+        assert(last_prev0 == 0.0f); /* switching policy resets previous_action history */
         Policy_Info.torque[0] = 3;
         before_stop = Policy_GetGeneration();
         interrupt_run = true;
@@ -107,7 +138,9 @@ void vTaskDelayUntil(TickType_t *wake, TickType_t period)
         armed = true;
         break;
     case 8:
-        assert(Policy_ReadLatestAction(action) && action[0] == POLICY_MAX_VX_MPS);
+        assert(Policy_ReadLatestAction(action));
+        assert_expected_action(action);
+        assert(last_prev0 == 0.0f);
         invalid_output = true;
         break;
     case 9:
