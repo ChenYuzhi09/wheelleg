@@ -218,7 +218,7 @@ void Policy_Task(void const *argument)
         /* 先刷新最新 IMU 重力、偏航角与关节反馈。
          * 处于恢复态时不积分遥控指令（保持速度=0、高度=0.20 m）；
          * 处于 Chassis_Spin（小陀螺）且未恢复时，按进入小陀螺时刻的朝向作为平移参考系；
-         * 处于 Chassis_Jump（跳跃）且未恢复时，空闲行走固定腿长 0.22 m 并由 ch4 触发跳跃。 */
+         * 处于 Chassis_Jump（跳跃）且未恢复时，空闲平地与 Follow 默认高度 0.20 m 一致，并由 ch4 触发跳跃。 */
         const bool gyro_active = armed && !policy_recovery_state.active && !policy_self_right && (active_mode == Chassis_Spin);
         const bool jump_active = armed && !policy_recovery_state.active && !policy_self_right && (active_mode == Chassis_Jump);
         if (active_mode != Chassis_Follow || policy_recovery_state.active)
@@ -327,7 +327,7 @@ void Policy_Task(void const *argument)
              *    - 恢复中调用 recovery_tail()（基于双轮支持力估计与 5 s 稳定判据自动交回 Normal）；
              *    - 直立稳定时快速交接，低蹲姿保留较长确认时间；
              *    - 小陀螺模式（Chassis_Spin）调用 Wheelleg_GyroTail()，支持原地旋转与旋转平移；
-             *    - 跳跃模式（Chassis_Jump）平时以固定高度 0.22 m 运行 Wheelleg_NormalTail()，
+             *    - 跳跃模式（Chassis_Jump）平地未起跳时以默认高度 0.20 m 运行 Wheelleg_NormalTail()，
              *      ch4 拨轮上升沿触发后进入 5 阶段跳跃状态机并调用 Wheelleg_JumpTail()；
              *    - 其余激活态使用 Wheelleg_NormalTail()。 */
             float tail[7];
@@ -464,6 +464,12 @@ void Policy_Task(void const *argument)
                     }
                 }
 
+                if (policy_jump.phase == Jump_Idle)
+                {
+                    /* 回到平地空闲态立即清除跳跃残留航向修正，平地不再被 trim_s 覆写 command[2] 或抑制驻车。 */
+                    jump_course.straight = false;
+                    jump_course.trim_s = 0.0f;
+                }
                 JumpCourse_Command(&jump_course, policy_jump.phase, policy_yaw, Policy_Info.command);
                 if (policy_jump.phase != Jump_Idle)
                 {
@@ -482,8 +488,11 @@ void Policy_Task(void const *argument)
                 Wheelleg_NormalTail(tail);
             }
 
-            /* 先规划遥控速度，再叠加原有驻车修正。恢复、跳跃和小陀螺独立。 */
-            if (active_mode == Chassis_Follow && !policy_recovery_state.active && !spin_exit.gyro_tail)
+            /* 先规划遥控速度，再叠加原有驻车修正。恢复、跳跃阶段和小陀螺独立；Jump 平地空闲态与 Follow 一致整形。 */
+            const bool flat_walk_shaping = (active_mode == Chassis_Follow ||
+                                            (jump_active && policy_jump.phase == Jump_Idle)) &&
+                                           !policy_recovery_state.active && !spin_exit.gyro_tail;
+            if (flat_walk_shaping)
             {
                 PowerCtrl_FollowInput drive = {
                     .request_mps = Policy_Info.command[0],
@@ -1192,13 +1201,14 @@ static bool Policy_Observation_Update(bool integrate_commands, bool gyro_mode, b
     {
         /* 跳跃模式（Chassis_Jump）：
          *   - 前进/后退与转向同普通模式，支持原地起跳与行进间起跳；
-         *   - 空闲行走阶段忽略 ch4 调高，平滑收敛并锁定在起跳标称高度 0.22 m（ch4 专用于触发起跳）。 */
+         *   - 平地未起跳（Jump_Idle）时高度平滑收敛到 Follow 默认高度 0.20 m，与 Follow 平地一致；
+         *     ch4 专用于触发起跳（避免拨 ch4 起跳时把高度调离可起跳窗口）。 */
         Policy_Info.command[0] = Policy_NormalizeStick(ch3) * POLICY_MAX_VX_MPS;
         Policy_Info.command[1] = 0.0f;
         Policy_Info.command[2] = POLICY_YAW_STICK_SIGN * Policy_NormalizeStick(ch0) * POLICY_MAX_YAW_RATE_RAD_S;
         if (policy_jump.phase == Jump_Idle)
         {
-            const float dh = wheelleg_clamp(POLICY_JUMP_STAND_HEIGHT_M - Policy_Info.height_target_m,
+            const float dh = wheelleg_clamp(POLICY_HEIGHT_DEFAULT_M - Policy_Info.height_target_m,
                                    -POLICY_HEIGHT_STEP_M, POLICY_HEIGHT_STEP_M);
             Policy_Info.height_target_m += dh;
         }

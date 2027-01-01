@@ -185,7 +185,7 @@
  *   - 理想水平值应为 [0.0, 0.0, -1.0]；
  *   - 若水平时 body_gravity[0] > 0（偏低头，如 +0.087 对应 +5°），增大 POLICY_IMU_PITCH_OFFSET_DEG；
  *   - 若水平时 body_gravity[1] > 0（偏左倾），减小 POLICY_IMU_ROLL_OFFSET_DEG（负值）。 */
-#define POLICY_IMU_PITCH_OFFSET_DEG 6.0f
+#define POLICY_IMU_PITCH_OFFSET_DEG 8.0f
 #define POLICY_IMU_ROLL_OFFSET_DEG 1.0f
 
 /* Hardware-to-MuJoCo (+Y left axis, URDF q=0 zero) sign and offset mapping
@@ -271,7 +271,7 @@
 /* Straight forward jump only. 0 restores unmodified wheel actions (rb21_sim2real_500mm 已原生对齐实车延迟，默认关闭外部俯仰前馈以免叠加低头). */
 #define POLICY_JUMP_PITCH_TRIM_GAIN 0.0f
 #define POLICY_JUMP_STAND_HEIGHT_M 0.22f  /* 空闲行走、起跳准备和落地回站的机身高度目标 [m]（对齐 jump.stand_height=0.22）。 */
-#define POLICY_JUMP_CROUCH_HEIGHT_M 0.13f /* 蹲底机身高度目标 [m]（对齐 50 Hz jump.crouch_height=0.13）。 */
+#define POLICY_JUMP_CROUCH_HEIGHT_M 0.16f /* 蹲底机身高度目标 [m]（对齐 50 Hz jump.crouch_height=0.16）。 */
 /* Build-time only. Low jump (0) limits push-off and releases retraction earlier.
  * These are reference lengths in metres, not measured wheel clearance.
  * High profile (1) matches 50 Hz rb21_sim2real_500mm / rb21_p42_sim2real_v15 contract. */
@@ -286,7 +286,7 @@
 #if POLICY_JUMP_HIGH_50CM
 #define POLICY_JUMP_EXTENSION_HEIGHT_M 0.505f
 #else
-#define POLICY_JUMP_EXTENSION_HEIGHT_M 0.46f /* 蹬伸期的机身高度目标，也是后续高度指令和记录值的上限 [m]（对齐 50 Hz jump.extension_height=0.46）。 */
+#define POLICY_JUMP_EXTENSION_HEIGHT_M 0.42f /* 蹬伸期的机身高度目标，也是后续高度指令和记录值的上限 [m]（对齐 50 Hz jump.extension_height=0.42）。 */
 #endif
 #define POLICY_JUMP_EXT_LEG_LEN_M 0.377f      /* 伸展到位判定要求两腿长度均达到此值 [m]（0.382 - 0.005），同时检查投影、起跳状态及倾角。 */
 #define POLICY_JUMP_EXT_MIN_DEPTH_M 0.374872f /* 伸展到位判定要求两腿在机体坐标系的向下投影均达到此值 [m]（sqrt(0.377^2 - 0.04^2)）。 */
@@ -295,20 +295,20 @@
 #define POLICY_JUMP_EXT_LEG_LEN_M 0.340f
 #define POLICY_JUMP_EXT_MIN_DEPTH_M 0.335f
 #endif
-#define POLICY_JUMP_CROUCH_S 0.14f                        /* 机身高度目标从站立平滑降至蹲底的斜坡时长 [s]（对齐 50 Hz jump_reference.crouch_ramp_seconds=0.14）。 */
-#define POLICY_JUMP_CROUCH_TOTAL_S 0.38f                  /* 下蹲斜坡和蹲底保持的总时长 [s]，到时进入 THRUST（对齐 50 Hz jump.crouch_seconds=0.38，并用于 tail[6] 相位时长表）。 */
-#define POLICY_JUMP_THRUST_TIMEOUT_S 1.0f                 /* 蹬伸阶段等待确认离地的超时 [s]，到时退出本次跳跃。 */
-#define POLICY_JUMP_FLIGHT_TIMEOUT_S 1.0f                 /* 进入 FLIGHT 后等待确认触地的超时 [s]。 */
-#define POLICY_JUMP_LANDING_TIMEOUT_S 1.5f                /* 进入 LAND 后等待站稳的最长时长 [s]。 */
-#define POLICY_JUMP_AIRBORNE_CONFIRM_S 0.04f              /* 双轮无接触且竖直加速度低于阈值须连续满足的时长 [s]（50 Hz 对齐）。 */
-#define POLICY_JUMP_COOLDOWN_S 0.6f                       /* 跳跃完成或超时重置后，重新允许触发前的等待时长 [s]。 */
-#define POLICY_JUMP_TRIGGER_THRESHOLD 0.50f               /* 归一化拨轮 ch[4] 的绝对值达到此值时尝试起跳 [无量纲]。 */
-#define POLICY_JUMP_TRIGGER_RELEASE 0.20f                 /* 归一化拨轮 ch[4] 的绝对值低于此值时解除触发锁存 [无量纲]。 */
-#define POLICY_JUMP_TRIGGER_MAX_TILT_DEG 20.0f            /* 允许触发跳跃的最大底盘倾角 [deg]。 */
-#define POLICY_JUMP_STABLE_TILT_DEG 10.02676f             /* 落地站稳判定使用的最大单轴倾角 max(|pitch|,|roll|) [deg]（50 Hz 对齐）。 */
-#define POLICY_JUMP_EXT_MAX_TILT_DEG 15.0f                /* 蹬伸全伸展解锁允许的最大单轴倾角 max(|pitch|,|roll|) [deg]，避免行进前倾卡死触发。 */
-#define POLICY_JUMP_CONTACT_FORCE_N 5.0f                  /* 起跳预检与离地/站稳判定使用的单轮支持力阈值 [N]。 */
-#define POLICY_JUMP_AIRBORNE_AZ_MAX_M_S2 (-4.0f)          /* 双轮无接触时，竖直加速度低于此值才累计离地时间 [m/s^2]。 */
+#define POLICY_JUMP_CROUCH_S 0.32f               /* 机身高度目标从站立平滑降至蹲底的斜坡时长 [s]（crouch_ramp_seconds=0 回退到 jump.crouch_seconds=0.32）。 */
+#define POLICY_JUMP_CROUCH_TOTAL_S 0.32f         /* 下蹲斜坡和蹲底保持的总时长 [s]，到时进入 THRUST（对齐 50 Hz jump.crouch_seconds=0.32，并用于 tail[6] 相位时长表）。 */
+#define POLICY_JUMP_THRUST_TIMEOUT_S 1.0f        /* 蹬伸阶段等待确认离地的超时 [s]，到时退出本次跳跃。 */
+#define POLICY_JUMP_FLIGHT_TIMEOUT_S 1.0f        /* 进入 FLIGHT 后等待确认触地的超时 [s]。 */
+#define POLICY_JUMP_LANDING_TIMEOUT_S 1.5f       /* 进入 LAND 后等待站稳的最长时长 [s]。 */
+#define POLICY_JUMP_AIRBORNE_CONFIRM_S 0.04f     /* 双轮无接触且竖直加速度低于阈值须连续满足的时长 [s]（50 Hz 对齐）。 */
+#define POLICY_JUMP_COOLDOWN_S 0.6f              /* 跳跃完成或超时重置后，重新允许触发前的等待时长 [s]。 */
+#define POLICY_JUMP_TRIGGER_THRESHOLD 0.50f      /* 归一化拨轮 ch[4] 的绝对值达到此值时尝试起跳 [无量纲]。 */
+#define POLICY_JUMP_TRIGGER_RELEASE 0.20f        /* 归一化拨轮 ch[4] 的绝对值低于此值时解除触发锁存 [无量纲]。 */
+#define POLICY_JUMP_TRIGGER_MAX_TILT_DEG 20.0f   /* 允许触发跳跃的最大底盘倾角 [deg]。 */
+#define POLICY_JUMP_STABLE_TILT_DEG 10.02676f    /* 落地站稳判定使用的最大单轴倾角 max(|pitch|,|roll|) [deg]（50 Hz 对齐）。 */
+#define POLICY_JUMP_EXT_MAX_TILT_DEG 15.0f       /* 蹬伸全伸展解锁允许的最大单轴倾角 max(|pitch|,|roll|) [deg]，避免行进前倾卡死触发。 */
+#define POLICY_JUMP_CONTACT_FORCE_N 5.0f         /* 起跳预检与离地/站稳判定使用的单轮支持力阈值 [N]。 */
+#define POLICY_JUMP_AIRBORNE_AZ_MAX_M_S2 (-4.0f) /* 双轮无接触时，竖直加速度低于此值才累计离地时间 [m/s^2]。 */
 /* 收腿反转也会产生正向加速度和虚假支持力。普通接触须经过收腿窗口并连续确认。 */
 #define POLICY_JUMP_TOUCHDOWN_GUARD_S 0.26f   /* 从进入 FLIGHT 开始计时 [s]（50 Hz 对齐），仅强冲击可提前触发。 */
 #define POLICY_JUMP_TOUCHDOWN_CONFIRM_S 0.04f /* 50 Hz 下普通触地连续 2 个周期。 */
@@ -322,16 +322,16 @@
 #define POLICY_JUMP_RETRACTION_DIST_M 0.12f                /* 训练配置中的最小收腿距离 [m]。 */
 #define POLICY_JUMP_RETRACTION_MARGIN_M 0.10f              /* sequence_only 生成轨迹时还要叠加的收腿余量 [m]。 */
 #define POLICY_JUMP_RETRACTION_S 0.10f                     /* 内部收腿轨迹的平滑过渡时长 [s]。 */
-#define POLICY_JUMP_RETRACTION_CMD_HEIGHT_M 0.135f         /* 开始迎地伸腿前发给策略的收腿高度目标 [m]（对齐 retraction_command_height=0.135）。 */
-#define POLICY_JUMP_LANDING_REACH_S 0.25f                  /* 迎地伸腿过渡时长 [s]（对齐 landing_reach_seconds=0.25）。 */
+#define POLICY_JUMP_RETRACTION_CMD_HEIGHT_M 0.16f          /* 开始迎地伸腿前发给策略的收腿高度目标 [m]（对齐 retraction_command_height=0.16）。 */
+#define POLICY_JUMP_LANDING_REACH_S 0.4f                   /* 迎地伸腿过渡时长 [s]（对齐 landing_reach_seconds=0.4）。 */
 #define POLICY_JUMP_REFERENCE_GRAVITY 9.804f               /* 飞行轨迹时钟使用训练配置重力值 [m/s²]（对齐 jump.gravity=9.804）。 */
 #define POLICY_JUMP_MIN_FLIGHT_REF_S 0.12f                 /* 计算迎地时机时采用的飞行参考时长下限 [s]。 */
 #define POLICY_JUMP_CMD_LEAD_S 0.08f                       /* 迎地高度目标的轨迹速度前馈时长 [s]。 */
-#define POLICY_JUMP_LANDING_TUCK_HOLD_S 0.18f              /* 从触地高度平滑过渡到落地缓冲高度的时长 [s]（对齐仿真 landing_tuck_hold_seconds=0.18）。 */
+#define POLICY_JUMP_LANDING_TUCK_HOLD_S 0.1f               /* 从触地高度平滑过渡到落地缓冲高度的时长 [s]（对齐仿真 landing_tuck_hold_seconds=0.1）。 */
 #define POLICY_JUMP_SETTLE_S 0.12f                         /* 从落地缓冲高度平滑恢复到站立高度的时长 [s]。 */
-#define POLICY_JUMP_TOUCH_HEIGHT_MIN_M 0.13f               /* 用于生成落地轨迹的触地机身高度估计下限 [m]（对齐 crouch_height=0.13，避免把较低触地高度人为抬高）。 */
-#define POLICY_JUMP_LANDING_CUSHION_M 0.18f                /* 原地或低速起跳时的落地缓冲高度上限 [m]（对齐 landing_cushion_height=0.18）。 */
-#define POLICY_JUMP_MOVING_CUSHION_M 0.19f                 /* 行进起跳时的落地缓冲高度上限 [m]（对齐 moving_landing_cushion_height=0.19）。 */
+#define POLICY_JUMP_TOUCH_HEIGHT_MIN_M 0.16f               /* 用于生成落地轨迹的触地机身高度估计下限 [m]（对齐 crouch_height=0.16，避免把较低触地高度人为抬高）。 */
+#define POLICY_JUMP_LANDING_CUSHION_M 0.22f                /* 原地或低速起跳时的落地缓冲高度上限 [m]（对齐 landing_cushion_height=0.22）。 */
+#define POLICY_JUMP_MOVING_CUSHION_M 0.22f                 /* 行进起跳时的落地缓冲高度上限 [m]（对齐 moving_landing_cushion_height=0.22）。 */
 #define POLICY_JUMP_MOVING_CUSHION_MIN_V_MPS 0.80f         /* 蹬伸阶段记录的轮速估计达到此阈值时使用行进缓冲高度 [m/s]。 */
 
 /* Common function definitions ------------------------------------------*/
@@ -463,5 +463,4 @@ static inline float bit8TOfloat32(uint8_t change_info[4])
 
   return u32val.float32;
 }
-
-#endif
+#endif /* ROBOT_CONFIG_H */

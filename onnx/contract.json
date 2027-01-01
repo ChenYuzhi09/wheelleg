@@ -9,11 +9,11 @@
     "episode_seconds": 20.0,
     "obs_lag_range": [
       0,
-      3
+      1
     ],
     "action_lag_range": [
-      0,
-      3
+      1,
+      6
     ],
     "observation_noise": [
       0.05,
@@ -372,12 +372,12 @@
         0.05
       ],
       "stand_height": 0.22,
-      "crouch_height": 0.13,
-      "extension_height": 0.46,
+      "crouch_height": 0.16,
+      "extension_height": 0.42,
       "wait_seconds": 0.1,
       "wait_timeout": 1.5,
       "spin_wait_timeout": null,
-      "crouch_seconds": 0.38,
+      "crouch_seconds": 0.32,
       "thrust_timeout": 1.0,
       "flight_timeout": 1.0,
       "landing_timeout": 1.5,
@@ -393,7 +393,7 @@
       "min_root_rise": 0.01,
       "clearance_tolerance": 0.01,
       "stable_tilt": 0.175,
-      "stable_xy_speed": 0.23,
+      "stable_xy_speed": 0.18,
       "stable_z_speed": 0.12,
       "stable_yaw_rate": 0.28,
       "trigger_requires_motion": false,
@@ -426,7 +426,7 @@
       "track_planar": true,
       "track_clearance": true,
       "clearance_sigma": 0.015,
-      "clearance_gain_cap": 0.53,
+      "clearance_gain_cap": 0.58,
       "command_lead_seconds": 0.08,
       "extension_leg_length": 0.382,
       "extension_tolerance": 0.005,
@@ -434,7 +434,7 @@
       "extension_requires_alignment": false,
       "extension_sigma": 0.04,
       "extension_ramp_seconds": 0.22,
-      "crouch_ramp_seconds": 0.14,
+      "crouch_ramp_seconds": 0.0,
       "min_flight_reference_seconds": 0.12,
       "sequence_only": true,
       "ballistic_airborne_reference": true,
@@ -447,7 +447,7 @@
       "retraction_is_minimum": true,
       "alignment_during_retraction": true,
       "sync_all_jump_phases": true,
-      "push_speed_target": 3.15,
+      "push_speed_target": 2.85,
       "com_launch_speed_target": 2.6,
       "com_late_push_speed_target": 2.2,
       "com_late_push_start_length": 0.27,
@@ -455,18 +455,18 @@
       "push_speed_ramp_seconds": 0.08,
       "sequence_speed_sigma": 0.35,
       "retraction_speed_target": 2.8,
-      "retraction_command_height": 0.135,
+      "retraction_command_height": 0.16,
       "retraction_error_reduction": "max",
       "retraction_reward_margin": 0.1,
       "release_height": 0.27,
       "thrust_ramp_seconds": 0.18,
       "settle_seconds": 0.12,
-      "landing_tuck_hold_seconds": 0.18,
-      "landing_cushion_height": 0.18,
-      "moving_landing_cushion_height": 0.19,
+      "landing_tuck_hold_seconds": 0.1,
+      "landing_cushion_height": 0.22,
+      "moving_landing_cushion_height": 0.22,
       "moving_landing_cushion_min_speed": 0.8,
       "landing_command_follows_cushion": true,
-      "landing_reach_seconds": 0.25,
+      "landing_reach_seconds": 0.4,
       "landing_impact_sigma": 0.5,
       "tuck_fraction": 0.35,
       "wait_height_scale": 1.0,
@@ -669,16 +669,16 @@
     "no_cuda_graph": false
   },
   "distilled_from": {
-    "locomotion": "/home/cyz/robomaster_mjlab/logs/rb21_supermimic/20261230_v22_loco_normal/2026-12-30_17-35-22_969299_rb22_loco_normal_2048env/model_100.pt",
-    "gyro": "/home/cyz/robomaster_mjlab/logs/rb21_supermimic/20261230_v22_loco_gyro/2026-12-30_17-43-33_951388_rb22_loco_gyro_2048env/model_100.pt",
-    "jump": "/home/cyz/robomaster_mjlab/logs/rb21_supermimic/20270101_jump_546_zero_fall_teacher/model.pt",
-    "recover": "/home/cyz/robomaster_mjlab/logs/rb21_supermimic/20261231_v22_recover_s2b/2026-12-31_04-42-55_044599_s2b_strict_polish/model_250.pt"
+    "recover": "logs/recover/righting/side_fit/model_3000.pt",
+    "locomotion": "logs/locomotion/locomotion_v1_gyro_best/model_best.pt",
+    "jump": "logs/jump/hip_zero_v13/candidate/model.pt",
+    "init_student": "logs/unified/rb2.1_v3/model.pt"
   },
   "teacher_hashes": {
-    "locomotion": "80a07f7ca4af748837e82e0b38031efa787587d9d69b980e26c08303311ac3d7",
-    "gyro": "c769ca1e2f86d310efff09220ee84e6922798271ead255fb9ecc92bf3e025fb0",
-    "jump": "d4d83dc0068d64a0e6b3d6b53919d42f0a96a27c20690bbe8c59265f72d8e58c",
-    "recover": "69375c49616506d02d1e58197ad2c800cb295c8a44525fe4acc72034d9cc4384"
+    "recover": "0470c5defccdb8333bb694b9b4f1ac2fc6f89497ddf05f7364fbbb6873ed5dae",
+    "locomotion": "af2e889a199e7cedd53d6f7efc032e785b38d79fe0adb8e955f5188dd3f2bc3d",
+    "jump": "8dd6ff39b978034cd0b25b1bac5cdd3d5f8e246e348d1d7a141198ec3ef3a335",
+    "init_student": "8beca9e346e017bbf19508247d00a9d9628ea37ae6488887bf07a29b982864ce"
   },
   "student_params": 21948,
   "distill_mode": "multimode_dagger",
@@ -694,16 +694,12 @@
   },
   "recover_speed_cap_rad_s": 3.141592653589793,
   "rb21_selection": {
-    "stage": "dagger5",
-    "round": 5,
+    "stage": "dagger4",
+    "round": 4,
     "train_step": 0.0,
-    "student_prob": 1.0,
+    "student_prob": 0.95,
     "loss": 0.0,
     "mae": 0.0,
-    "train_wall_s": 7.26
-  },
-  "selection": {
-    "selected_candidate": "/home/cyz/robomaster_mjlab/logs/rb21_supermimic/20270101_jump546_zf_s2b_dagger/candidates/round_5.pt",
-    "distill_mode": "multimode_dagger"
+    "train_wall_s": 6.51
   }
 }

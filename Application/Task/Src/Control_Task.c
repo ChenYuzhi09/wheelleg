@@ -39,62 +39,7 @@ static PowerCtrl_TypeDef wheel_power_ctrl;
 /* ===================== 脚本化翻倒自救（READY_RETRACT 由 Normal 策略替代） =====================
  * 移植自 rmcod2027_-infantry_-balance 提交 46637e2（翻倒自救1.1，堵转会自行重启）的
  * Chassis_Recovery_Update + READY_IDLE/WAIT_GRAVITY/SYNC/TURN_OVER/SWING/RETRY。
- * 参数宏与参考工程 Chassis_Control_Internal.h 一一对应。 */
-#define SR_STILL_MS                 500U
-#define SR_STILL_BODY_RATE_RAD_S    0.2f
-#define SR_STILL_LEG_RATE_RAD_S     0.2f
-#define SR_STILL_WHEEL_SPEED_MPS    0.3f
-#define SR_JOINT_CONFIRM_MS         200U
-#define SR_CONFIRM_TIMEOUT_MS       500U
-#define SR_PI_WRAP                  3.1415926f
-#define SR_SWING_WINDOW_MIN_RAD     2.8f
-#define SR_WHEEL_RADIUS_M           0.058f
-#define SR_MIN_ACCEL_M_S2           4.0f
-#define SR_UP_COS                   0.96592583f
-#define SR_TURN_RATE_RAD_S          2.5f
-#define SR_SWING_RATE_RAD_S         (-SR_TURN_RATE_RAD_S)
-#define SR_SWING_CRAWL_RAD_S        0.5f
-#define SR_APPROACH_GAIN_S          2.0f
-#define SR_TURN_LENGTH_M            0.32f
-#define SR_CONTACT_MARGIN_RAD       1.80f
-#define SR_ACCEL_FILTER_S           0.10f
-#define SR_SYNC_TOL_RAD             0.06f
-#define SR_SYNC_PAIR_TOL_RAD        0.02f
-#define SR_SYNC_COMMON_TOL_RAD      0.08f
-#define SR_STOP_RATE_RAD_S          0.08f
-#define SR_SETTLE_MS                60U
-#define SR_STALL_MS                 1200U
-#define SR_RETRY_MAX                2U
-#define SR_RETRY_MS                 500U
-#define SR_STALL_SYNC_RAD           0.10f
-#define SR_STALL_PAIR_RAD           0.04f
-#define SR_TIMEOUT_MS               35000U
-#define SR_RATE_KP                  16.0f
-#define SR_SWING_RATE_KP            12.0f
-#define SR_TURN_KP                  28.0f
-#define SR_RATE_ACCEL_MAX           5.0f
-#define SR_RATE_JERK_MAX            50.0f
-#define SR_SWING_FALL_NM_S          150.0f
-#define SR_SWING_EXIT_COS           0.92718385f
-#define SR_SWING_EXIT_MS            100U
-#define SR_RATE_KD                  0.04f
-#define SR_RATE_FILTER_S            0.020f
-#define SR_HOLD_KP                  25.0f
-#define SR_LEG_TARGET_M             0.15f
-#define SR_LEG_KP_N_M               2400.0f
-#define SR_LEG_KD_N_S_M             100.0f
-#define SR_LEG_FORCE_MIN_N          (-200.0f)
-#define SR_LEG_FORCE_MAX_N          200.0f
-#define SR_LEG_RATE_MPS             0.5f
-#define SR_LEG_RAMP_MIN_M           0.14f
-#define SR_LEG_RAMP_MAX_M           0.35f
-#define SR_SWING_LEG_MIN_M          0.15f
-#define SR_SWING_LEG_MAX_M          0.40f
-#define SR_SWING_RISE_NM_S          60.0f
-#define SR_SWING_TORQUE_MAX_NM      60.0f
-#define SR_JOINT_MAX_NM             40.0f
-#define SR_CONTROL_PERIOD_MS        2U
-#define SR_MAX_DT_S                 0.002f
+ * 参数数值已直接内联（与参考工程 Chassis_Control_Internal.h 对应；SWING 目标摆腿角速度幅值为 PI rad/s）。 */
 
 typedef struct
 {
@@ -318,7 +263,7 @@ void Control_Task(void const *argument)
 
             const uint32_t now_ms = HAL_GetTick();
             const uint32_t elapsed_ms = now_ms - sr_last_step_ms;
-            const bool do_step = !sr_step_has_run || elapsed_ms >= SR_CONTROL_PERIOD_MS;
+            const bool do_step = !sr_step_has_run || elapsed_ms >= 2U;
             float torque_cmd[ACTION_DIM];
             memcpy(torque_cmd, sr_hold_torque, sizeof torque_cmd);
             bool sr_ok = true;
@@ -326,7 +271,7 @@ void Control_Task(void const *argument)
             if (do_step)
             {
                 const float sr_dt = sr_step_has_run ? (float)elapsed_ms * 0.001f
-                                                    : (float)SR_CONTROL_PERIOD_MS * 0.001f;
+                                                    : (float)2U * 0.001f;
                 /* 与参考 500 Hz 相同节拍更新五连杆与 0.15 滤波 */
                 Support_SolveVirtualLeg(&sr_legs[0], ja[0], ja[1], js[0], js[1]);
                 Support_SolveVirtualLeg(&sr_legs[1], ja[2], ja[3], js[2], js[3]);
@@ -1073,8 +1018,8 @@ static void sr_plan_turn(SelfRightState *s, float pitch, uint32_t now_ms)
     const float cs = cosf(pitch);
     const float hip_height = 0.280836f * fabsf(sinf(pitch)) + 0.081032f * fabsf(cs)
         + 0.033795f * cs;
-    const float offset = acosf(wheelleg_clamp((hip_height - SR_WHEEL_RADIUS_M)
-        / SR_TURN_LENGTH_M, -1.0f, 1.0f)) + SR_CONTACT_MARGIN_RAD;
+    const float offset = acosf(wheelleg_clamp((hip_height - 0.058f)
+        / 0.32f, -1.0f, 1.0f)) + 1.80f;
     s->direction = pitch >= 0.0f ? 1.0f : -1.0f;
     s->sync_psi = sr_wrap_pi(0.5f * PI - pitch
         - s->direction * fminf(offset, PI));
@@ -1088,21 +1033,21 @@ static void sr_position_legs(SelfRightState *s, const SelfRightInput *in)
         sr_wrap_pi(s->sync_psi - in->leg[0].psi),
         sr_wrap_pi(s->sync_psi - in->leg[1].psi)
     };
-    const uint8_t aligned = sync && fabsf(errors[0] - errors[1]) <= SR_SYNC_PAIR_TOL_RAD
-        && fabsf(errors[0]) <= SR_SYNC_COMMON_TOL_RAD
-        && fabsf(errors[1]) <= SR_SYNC_COMMON_TOL_RAD;
-    float sync_tol = aligned ? SR_SYNC_COMMON_TOL_RAD : SR_SYNC_TOL_RAD;
+    const uint8_t aligned = sync && fabsf(errors[0] - errors[1]) <= 0.02f
+        && fabsf(errors[0]) <= 0.08f
+        && fabsf(errors[1]) <= 0.08f;
+    float sync_tol = aligned ? 0.08f : 0.06f;
     s->sync_stall_settling = sync && (s->sync_stall_settling
-        || now - s->last_motion_ms[0] >= SR_STALL_MS
-        || now - s->last_motion_ms[1] >= SR_STALL_MS)
-        && fabsf(errors[0] - errors[1]) <= SR_STALL_PAIR_RAD
-        && fabsf(errors[0]) <= SR_STALL_SYNC_RAD && fabsf(errors[1]) <= SR_STALL_SYNC_RAD
-        && fabsf(in->leg[0].psi_dot) <= SR_STOP_RATE_RAD_S
-        && fabsf(in->leg[1].psi_dot) <= SR_STOP_RATE_RAD_S
-        && fabsf(in->leg[0].length - SR_TURN_LENGTH_M) <= 0.025f
-        && fabsf(in->leg[1].length - SR_TURN_LENGTH_M) <= 0.025f;
+        || now - s->last_motion_ms[0] >= 1200U
+        || now - s->last_motion_ms[1] >= 1200U)
+        && fabsf(errors[0] - errors[1]) <= 0.04f
+        && fabsf(errors[0]) <= 0.10f && fabsf(errors[1]) <= 0.10f
+        && fabsf(in->leg[0].psi_dot) <= 0.08f
+        && fabsf(in->leg[1].psi_dot) <= 0.08f
+        && fabsf(in->leg[0].length - 0.32f) <= 0.025f
+        && fabsf(in->leg[1].length - 0.32f) <= 0.025f;
     if (s->sync_stall_settling)
-        sync_tol = SR_STALL_SYNC_RAD;
+        sync_tol = 0.10f;
     uint8_t settled = 1U;
     for (unsigned i = 0; i < 2; ++i)
     {
@@ -1110,7 +1055,7 @@ static void sr_position_legs(SelfRightState *s, const SelfRightInput *in)
         const float error = errors[i];
         const float angle = fabsf(leg->psi);
         const uint8_t reached = sync ? fabsf(error) <= sync_tol
-                                     : (angle > SR_SWING_WINDOW_MIN_RAD && angle < SR_PI_WRAP);
+                                     : (angle > 2.8f && angle < 3.1415926f);
         if (reached)
         {
             if (!s->holding[i])
@@ -1119,16 +1064,16 @@ static void sr_position_legs(SelfRightState *s, const SelfRightInput *in)
         }
         else if (sync)
         {
-            const float cap = fminf(SR_TURN_RATE_RAD_S,
-                                    SR_SWING_CRAWL_RAD_S + SR_APPROACH_GAIN_S * fabsf(error));
+            const float cap = fminf(2.5f,
+                                    0.5f + 2.0f * fabsf(error));
             s->rate_ref[i] = wheelleg_clamp(4.0f * error, -cap, cap);
         }
         else
         {
-            const float remaining = leg->psi + SR_SWING_WINDOW_MIN_RAD;
-            s->rate_ref[i] = angle <= SR_SWING_WINDOW_MIN_RAD
-                ? fmaxf(SR_SWING_RATE_RAD_S, -SR_SWING_CRAWL_RAD_S - SR_APPROACH_GAIN_S * remaining)
-                : SR_SWING_RATE_RAD_S;
+            const float remaining = leg->psi + 2.8f;
+            s->rate_ref[i] = angle <= 2.8f
+                ? fmaxf(-3.1415926f, -0.5f - 2.0f * remaining)
+                : -3.1415926f;
         }
         if (s->holding[i] != reached)
         {
@@ -1136,8 +1081,8 @@ static void sr_position_legs(SelfRightState *s, const SelfRightInput *in)
             s->previous_error[i] = s->planned_rate[i] - leg->psi_dot;
         }
         s->holding[i] = reached;
-        if (!reached || fabsf(leg->psi_dot) > SR_STOP_RATE_RAD_S ||
-            (sync && fabsf(leg->length - SR_TURN_LENGTH_M) > 0.025f))
+        if (!reached || fabsf(leg->psi_dot) > 0.08f ||
+            (sync && fabsf(leg->length - 0.32f) > 0.025f))
             settled = 0U;
     }
     if (!settled)
@@ -1149,7 +1094,7 @@ static void sr_position_legs(SelfRightState *s, const SelfRightInput *in)
         s->settling = 1U;
         s->settled_since_ms = now;
     }
-    else if (s->stage != SR_HANDOFF && now - s->settled_since_ms >= SR_SETTLE_MS)
+    else if (s->stage != SR_HANDOFF && now - s->settled_since_ms >= 60U)
     {
         /* 参考此处进入 READY_RETRACT；本工程在此进入 SR_HANDOFF 并交给 Normal 策略。 */
         sr_enter(s, sync ? SR_TURN_OVER : SR_HANDOFF, now);
@@ -1161,10 +1106,10 @@ static void sr_plan_rate(SelfRightState *s, unsigned side, float dt)
     if (dt <= 0.0f)
         return;
     const float delta = s->rate_ref[side] - s->planned_rate[side];
-    const float da = SR_RATE_JERK_MAX * dt;
+    const float da = 50.0f * dt;
     const float need = fabsf(delta) / dt;
     const float n = floorf(0.5f + sqrtf(0.25f + 2.0f * need / da));
-    const float limit = fminf(SR_RATE_ACCEL_MAX, need / n + 0.5f * (n - 1.0f) * da);
+    const float limit = fminf(5.0f, need / n + 0.5f * (n - 1.0f) * da);
     const float previous = s->planned_accel[side];
     s->planned_accel[side] = wheelleg_clamp(copysignf(limit, delta), previous - da, previous + da);
     s->planned_rate[side] += s->planned_accel[side] * dt;
@@ -1172,23 +1117,23 @@ static void sr_plan_rate(SelfRightState *s, unsigned side, float dt)
 
 static float sr_rate_torque(SelfRightState *s, unsigned side, float dt, float psi, float psi_dot)
 {
-    sr_plan_rate(s, side, fminf(dt, SR_MAX_DT_S));
+    sr_plan_rate(s, side, fminf(dt, 0.002f));
     const float error = s->planned_rate[side] - psi_dot;
     if (s->derivative_valid && dt > 0.0f)
     {
         const float derivative = (error - s->previous_error[side]) / dt;
-        s->error_derivative[side] += dt / (SR_RATE_FILTER_S + dt)
+        s->error_derivative[side] += dt / (0.020f + dt)
             * (derivative - s->error_derivative[side]);
     }
     s->previous_error[side] = error;
-    float kp = SR_RATE_KP;
+    float kp = 16.0f;
     if (s->stage == SR_TURN_OVER)
-        kp = SR_TURN_KP;
+        kp = 28.0f;
     else if (s->stage == SR_SWING)
-        kp = SR_SWING_RATE_KP;
-    float torque = kp * error + SR_RATE_KD * s->error_derivative[side];
+        kp = 12.0f;
+    float torque = kp * error + 0.04f * s->error_derivative[side];
     if (s->holding[side])
-        torque += SR_HOLD_KP * sr_wrap_pi(s->hold_psi[side] - psi);
+        torque += 25.0f * sr_wrap_pi(s->hold_psi[side] - psi);
     return torque;
 }
 
@@ -1212,15 +1157,15 @@ static bool SelfRight_Step(SelfRightState *s, const SelfRightInput *in, float to
         const float swing_rate_r = in->leg[1].psi_dot + in->gyro[1];
         const bool base_stable = isfinite(raw_sq) && isfinite(in->gyro[0]) && isfinite(in->gyro[1]) &&
             isfinite(in->gyro[2]) && isfinite(in->wheel_speed[0]) && isfinite(in->wheel_speed[1]) &&
-            fabsf(in->gyro[0]) <= SR_STILL_BODY_RATE_RAD_S
-            && fabsf(in->gyro[1]) <= SR_STILL_BODY_RATE_RAD_S
-            && fabsf(in->gyro[2]) <= SR_STILL_BODY_RATE_RAD_S
-            && fabsf(in->wheel_speed[0]) <= SR_STILL_WHEEL_SPEED_MPS
-            && fabsf(in->wheel_speed[1]) <= SR_STILL_WHEEL_SPEED_MPS;
+            fabsf(in->gyro[0]) <= 0.2f
+            && fabsf(in->gyro[1]) <= 0.2f
+            && fabsf(in->gyro[2]) <= 0.2f
+            && fabsf(in->wheel_speed[0]) <= 0.3f
+            && fabsf(in->wheel_speed[1]) <= 0.3f;
         const bool leg_rate_ok = !in->feedback_ok
             || (in->leg[0].valid && in->leg[1].valid &&
-                fabsf(swing_rate_l) <= SR_STILL_LEG_RATE_RAD_S &&
-                fabsf(swing_rate_r) <= SR_STILL_LEG_RATE_RAD_S);
+                fabsf(swing_rate_l) <= 0.2f &&
+                fabsf(swing_rate_r) <= 0.2f);
         const bool stable = base_stable && leg_rate_ok;
         s->prev_swing_torque[0] = s->prev_swing_torque[1] = 0.0f;
         if (!stable)
@@ -1233,7 +1178,7 @@ static bool SelfRight_Step(SelfRightState *s, const SelfRightInput *in, float to
             s->still_since_ms = now;
             s->still_tracking = true;
         }
-        if ((uint32_t)(now - s->still_since_ms) < SR_STILL_MS)
+        if ((uint32_t)(now - s->still_since_ms) < 500U)
             return true;
         s->still_tracking = false;
         s->stage = SR_CONFIRM;
@@ -1246,7 +1191,7 @@ static bool SelfRight_Step(SelfRightState *s, const SelfRightInput *in, float to
     if (s->stage == SR_CONFIRM)
     {
         s->prev_swing_torque[0] = s->prev_swing_torque[1] = 0.0f;
-        if (now - s->confirm_begin_ms >= SR_CONFIRM_TIMEOUT_MS)
+        if (now - s->confirm_begin_ms >= 500U)
             return false;
         if (!in->feedback_ok)
         {
@@ -1258,7 +1203,7 @@ static bool SelfRight_Step(SelfRightState *s, const SelfRightInput *in, float to
             s->confirm_since_ms = now;
             s->confirm_tracking = true;
         }
-        if (now - s->confirm_since_ms < SR_JOINT_CONFIRM_MS)
+        if (now - s->confirm_since_ms < 200U)
             return true;
         s->stage = SR_IDLE;
     }
@@ -1272,7 +1217,7 @@ static bool SelfRight_Step(SelfRightState *s, const SelfRightInput *in, float to
         memcpy(acc, raw, sizeof(s->accel));
     else
     {
-        const float alpha = dt / (SR_ACCEL_FILTER_S + dt);
+        const float alpha = dt / (0.10f + dt);
         for (unsigned i = 0; i < 3; ++i)
             acc[i] += alpha * (raw[i] - acc[i]);
     }
@@ -1283,20 +1228,20 @@ static bool SelfRight_Step(SelfRightState *s, const SelfRightInput *in, float to
         s->started_ms_valid = true;
     }
     if (!isfinite(raw_sq) || !isfinite(magnitude) || !s->started_ms_valid ||
-        now - s->started_ms >= SR_TIMEOUT_MS)
+        now - s->started_ms >= 35000U)
         return false;
 
-    const bool low_force = raw_sq < SR_MIN_ACCEL_M_S2 * SR_MIN_ACCEL_M_S2;
+    const bool low_force = raw_sq < 4.0f * 4.0f;
     bool retry_unload = false;
     if (s->stage == SR_HANDOFF)
     {
         /* 保持交接姿态，退出只能由 Policy_Task 调 Control_SelfRightStop。 */
     }
-    else if (s->stage == SR_RETRY && now - s->retry_since_ms < SR_RETRY_MS)
+    else if (s->stage == SR_RETRY && now - s->retry_since_ms < 500U)
     {
         retry_unload = true;
     }
-    else if (low_force || magnitude < SR_MIN_ACCEL_M_S2 ||
+    else if (low_force || magnitude < 4.0f ||
              hypotf(acc[0], acc[2]) < 0.1f * magnitude)
     {
         if (s->stage != SR_WAIT_GRAVITY)
@@ -1304,17 +1249,17 @@ static bool SelfRight_Step(SelfRightState *s, const SelfRightInput *in, float to
     }
     else if (s->stage == SR_SWING)
     {
-        if (acc[2] >= SR_SWING_EXIT_COS * magnitude)
+        if (acc[2] >= 0.92718385f * magnitude)
             s->refall_tracking = 0U;
         else if (!s->refall_tracking)
         {
             s->refall_tracking = 1U;
             s->refall_since_ms = now;
         }
-        else if (now - s->refall_since_ms >= SR_SWING_EXIT_MS)
+        else if (now - s->refall_since_ms >= 100U)
             sr_plan_turn(s, atan2f(-acc[0], acc[2]), now);
     }
-    else if (acc[2] >= SR_UP_COS * magnitude)
+    else if (acc[2] >= 0.96592583f * magnitude)
     {
         sr_enter(s, SR_SWING, now);
     }
@@ -1332,7 +1277,7 @@ static bool SelfRight_Step(SelfRightState *s, const SelfRightInput *in, float to
         {
             const float offset = i == 0U ? lead : -lead;
             s->rate_ref[i] = s->direction * wheelleg_clamp(
-                SR_TURN_RATE_RAD_S - 5.0f * offset, 0.0f, SR_TURN_RATE_RAD_S);
+                2.5f - 5.0f * offset, 0.0f, 2.5f);
         }
     }
 
@@ -1342,11 +1287,11 @@ static bool SelfRight_Step(SelfRightState *s, const SelfRightInput *in, float to
         {
             const float ref = s->rate_ref[i];
             const float rate = in->leg[i].psi_dot;
-            if (ref == 0.0f || rate * copysignf(1.0f, ref) >= SR_STOP_RATE_RAD_S)
+            if (ref == 0.0f || rate * copysignf(1.0f, ref) >= 0.08f)
                 s->last_motion_ms[i] = now;
-            else if (now - s->last_motion_ms[i] >= SR_STALL_MS)
+            else if (now - s->last_motion_ms[i] >= 1200U)
             {
-                if (s->retry_count >= SR_RETRY_MAX)
+                if (s->retry_count >= 2U)
                     return false;
                 ++s->retry_count;
                 s->retry_since_ms = now;
@@ -1359,7 +1304,7 @@ static bool SelfRight_Step(SelfRightState *s, const SelfRightInput *in, float to
 
     /* 腿长参考（对应参考 Chassis_StartBalance_Target + Chassis_Reference_Ramp_Legs）。 */
     const float leg_base_target = (s->stage == SR_SYNC || s->stage == SR_TURN_OVER)
-        ? SR_TURN_LENGTH_M : SR_LEG_TARGET_M;
+        ? 0.32f : 0.15f;
     if (!s->leg_ref_initialized)
     {
         for (unsigned side = 0; side < 2; ++side)
@@ -1367,15 +1312,15 @@ static bool SelfRight_Step(SelfRightState *s, const SelfRightInput *in, float to
             s->leg_target[side] = in->leg[side].length;
             if (s->stage == SR_SWING)
                 s->leg_target[side] = wheelleg_clamp(in->leg[side].length,
-                                                     SR_SWING_LEG_MIN_M, SR_SWING_LEG_MAX_M);
+                                                     0.15f, 0.40f);
         }
         s->leg_ref_initialized = 1U;
     }
     if (s->stage != SR_WAIT_GRAVITY && s->stage != SR_RETRY &&
         s->stage != SR_SWING && s->stage != SR_HANDOFF)
     {
-        const float leg_ramp = SR_LEG_RATE_MPS * dt;
-        const float target = wheelleg_clamp(leg_base_target, SR_LEG_RAMP_MIN_M, SR_LEG_RAMP_MAX_M);
+        const float leg_ramp = 0.5f * dt;
+        const float target = wheelleg_clamp(leg_base_target, 0.14f, 0.35f);
         for (unsigned leg = 0; leg < 2U; ++leg)
             s->leg_target[leg] += wheelleg_clamp(target - s->leg_target[leg], -leg_ramp, leg_ramp);
     }
@@ -1383,13 +1328,13 @@ static bool SelfRight_Step(SelfRightState *s, const SelfRightInput *in, float to
     /* 模型力计算（对应参考 Chassis_Ready_Control）。 */
     float F[2];
     for (unsigned i = 0; i < 2; ++i)
-        F[i] = SR_LEG_KP_N_M * (s->leg_target[i] - in->leg[i].length)
-             - SR_LEG_KD_N_S_M * in->leg[i].length_rate;
+        F[i] = 2400.0f * (s->leg_target[i] - in->leg[i].length)
+             - 100.0f * in->leg[i].length_rate;
 
     const float up_x = in->attitude_ok ? in->up_x : 0.0f;
     const float up_z = in->attitude_ok ? in->up_z : 0.0f;
-    const float torque_dt = fminf(dt, SR_MAX_DT_S);
-    const float step = SR_SWING_RISE_NM_S * torque_dt;
+    const float torque_dt = fminf(dt, 0.002f);
+    const float step = 60.0f * torque_dt;
     float swing_torque[2];
     for (unsigned leg = 0; leg < 2; ++leg)
     {
@@ -1397,7 +1342,7 @@ static bool SelfRight_Step(SelfRightState *s, const SelfRightInput *in, float to
         if (s->stage == SR_RETRY)
         {
             const float tq = previous + wheelleg_clamp(0.0f - previous,
-                -SR_SWING_FALL_NM_S * torque_dt, SR_SWING_FALL_NM_S * torque_dt);
+                -150.0f * torque_dt, 150.0f * torque_dt);
             swing_torque[leg] = tq;
             s->prev_swing_torque[leg] = tq;
             continue;
@@ -1410,11 +1355,11 @@ static bool SelfRight_Step(SelfRightState *s, const SelfRightInput *in, float to
             const SelfRightStage_e stage = s->stage;
             if ((stage == SR_SYNC || stage == SR_TURN_OVER || stage == SR_SWING) && previous * tq > 0.0f)
             {
-                const float minimum = fabsf(previous) - SR_SWING_FALL_NM_S * torque_dt;
+                const float minimum = fabsf(previous) - 150.0f * torque_dt;
                 tq = copysignf(fmaxf(fabsf(tq), minimum), previous);
             }
             tq = wheelleg_clamp(tq, fminf(previous, 0.0f) - step, fmaxf(previous, 0.0f) + step);
-            tq = wheelleg_clamp(tq, -SR_SWING_TORQUE_MAX_NM, SR_SWING_TORQUE_MAX_NM);
+            tq = wheelleg_clamp(tq, -60.0f, 60.0f);
         }
         swing_torque[leg] = tq;
         s->prev_swing_torque[leg] = tq;
@@ -1424,9 +1369,9 @@ static bool SelfRight_Step(SelfRightState *s, const SelfRightInput *in, float to
     /* 参考输出链顺序：气弹簧叠加到轴向 F → 模型力限幅 → J^T 映射 → 单关节 ±40 Nm。 */
     for (unsigned side = 0; side < 2; ++side)
     {
-        F[side] = wheelleg_clamp(F[side] + in->leg[side].gas_comp, SR_LEG_FORCE_MIN_N, SR_LEG_FORCE_MAX_N);
+        F[side] = wheelleg_clamp(F[side] + in->leg[side].gas_comp, -200.0f, 200.0f);
         swing_torque[side] = wheelleg_clamp(swing_torque[side],
-                                           -SR_SWING_TORQUE_MAX_NM, SR_SWING_TORQUE_MAX_NM);
+                                           -60.0f, 60.0f);
         if (!isfinite(F[side]) || !isfinite(swing_torque[side]))
             return false;
     }
@@ -1439,9 +1384,9 @@ static bool SelfRight_Step(SelfRightState *s, const SelfRightInput *in, float to
     const float t3 = in->leg[1].j[0][0] * F[1] + in->leg[1].j[1][0] * swing_torque[1];
     if (!isfinite(t0) || !isfinite(t1) || !isfinite(t2) || !isfinite(t3))
         return false;
-    torque[0] = wheelleg_clamp(t0, -SR_JOINT_MAX_NM, SR_JOINT_MAX_NM);
-    torque[1] = wheelleg_clamp(t1, -SR_JOINT_MAX_NM, SR_JOINT_MAX_NM);
-    torque[2] = wheelleg_clamp(t2, -SR_JOINT_MAX_NM, SR_JOINT_MAX_NM);
-    torque[3] = wheelleg_clamp(t3, -SR_JOINT_MAX_NM, SR_JOINT_MAX_NM);
+    torque[0] = wheelleg_clamp(t0, -40.0f, 40.0f);
+    torque[1] = wheelleg_clamp(t1, -40.0f, 40.0f);
+    torque[2] = wheelleg_clamp(t2, -40.0f, 40.0f);
+    torque[3] = wheelleg_clamp(t3, -40.0f, 40.0f);
     return true;
 }

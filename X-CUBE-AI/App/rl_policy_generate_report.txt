@@ -1,6 +1,6 @@
 ST Edge AI Core v2.2.0-20266 2adc00962
-Created date          : 2027-01-01 11:47:51
-Parameters            : generate --target stm32h7 --name rl_policy -m D:/All_Documents/Work/code/wheelleg/onnx/model.onnx --compression none --verbosity 1 -O time --workspace C:/Users/20504/AppData/Local/Temp/mxAI_workspace9263952217205001483146300719588987 --output C:/Users/20504/.stm32cubemx/rl_policy_output
+Created date          : 2027-01-01 17:21:28
+Parameters            : generate --target stm32h7 --name rl_policy -m D:/All_Documents/Work/code/wheelleg/onnx/model.onnx --compression none --verbosity 1 -O time --workspace C:/Users/20504/AppData/Local/Temp/mxAI_workspace9464225904630009371451378211821926 --output C:/Users/20504/.stm32cubemx/rl_policy_output
 
 Exec/report summary (generate)
 ------------------------------------------------------------------------------------------------------------
@@ -11,11 +11,11 @@ compression        :   none
 options            :   allocate-inputs, allocate-outputs                                                    
 optimization       :   time                                                                                 
 target/series      :   stm32h7                                                                              
-workspace dir      :   C:\Users\20504\AppData\Local\Temp\mxAI_workspace9263952217205001483146300719588987   
+workspace dir      :   C:\Users\20504\AppData\Local\Temp\mxAI_workspace9464225904630009371451378211821926   
 output dir         :   C:\Users\20504\.stm32cubemx\rl_policy_output                                         
 model_fmt          :   float                                                                                
 model_name         :   model                                                                                
-model_hash         :   0x35c85768abb0d707cbcbb5d4fc18b784                                                   
+model_hash         :   0x51b03e4b1276b701929a98315c1cb216                                                   
 params #           :   50,758 items (198.27 KiB)                                                            
 ------------------------------------------------------------------------------------------------------------
 input 1/1          :   'observation', f32(1x35), 140 Bytes, activations                                     
