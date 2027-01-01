@@ -1,0 +1,705 @@
+{
+  "checkpoint_sha256": "99d0f15cf18e38cc1a72b9537898a70171a93c48cd9dfc810758fff88a9b3c74",
+  "onnx_sha256": "78f90bae8e8ecd16d5a24e3e90ef2440d8535a9f96e124eb1dd016628cc27917",
+  "activation": "elu",
+  "max_abs_error": 1.9073486328125e-06,
+  "policy_action_order": [
+    "left_front",
+    "left_rear",
+    "right_rear",
+    "right_front",
+    "left_wheel",
+    "right_wheel"
+  ],
+  "observation_joint_order": [
+    "left_front",
+    "left_rear",
+    "right_rear",
+    "right_front",
+    "left_wheel",
+    "right_wheel"
+  ],
+  "constants": {
+    "actor_dim": 35,
+    "action_dim": 6,
+    "normal_flag_idx": 28,
+    "gyro_flag_idx": 29,
+    "recover_flag_idx": 31,
+    "jump_flag_idx": 32,
+    "cmd_limit": 100.0,
+    "height_scale": 5.0,
+    "height_limit": 1.0,
+    "ang_vel_scale": 0.5,
+    "joint_vel_scale": 0.1,
+    "sensor_pos_limit": 100.0,
+    "sensor_vel_limit": 200.0,
+    "previous_action_limit": 100.0,
+    "parking_err_scale": 0.25,
+    "parking_err_limit": 1.0,
+    "hip_position_scale": 0.5,
+    "hip_kp": 40.0,
+    "hip_kd": 1.0,
+    "wheel_velocity_scale": 10.0,
+    "wheel_velocity_gain": 0.2,
+    "wheel_velocity_limit": 150.0,
+    "control_period_s": 0.02,
+    "parking_feedback": 0,
+    "jump_route_command_vx": 0,
+    "jump_route_vx_idx": 15,
+    "gyro_body_velocity_observation": 1,
+    "gyro_frame_command": 1,
+    "legacy_jump_tail": 0,
+    "recover_stable_seconds": 5.0,
+    "recover_stable_tilt_deg": 12.0,
+    "recover_stable_height_error": 0.04,
+    "recover_stable_speed": 0.15,
+    "recover_stable_angular_speed": 0.4,
+    "wheel_contact_threshold": 5.0
+  },
+  "robot": {
+    "motor_joints": [
+      "left_front1_joint",
+      "left_rear1_joint",
+      "right_rear1_joint",
+      "right_front1_joint",
+      "left_wheel_joint",
+      "right_wheel_joint"
+    ],
+    "motor_direction": [
+      1,
+      1,
+      -1,
+      -1,
+      1,
+      -1
+    ],
+    "hip_default_position_rad": [
+      -1.8286236052265958,
+      -0.9851976729059208,
+      -0.9851976729059342,
+      -1.8286236052200457
+    ],
+    "hip_target_min_rad": [
+      -2.9845130212999997,
+      -2.9845130212999997,
+      -2.9845130212999997,
+      -2.9845130212999997
+    ],
+    "hip_target_max_rad": [
+      2.9845130212999997,
+      2.9845130212999997,
+      2.9845130212999997,
+      2.9845130212999997
+    ],
+    "wheel_radius_m": 0.058000005782,
+    "hip_continuous_torque_nm": 20.0,
+    "hip_peak_torque_nm": 40.0,
+    "hip_rated_speed_rad_s": 10.471975511965978,
+    "hip_no_load_speed_rad_s": 17.59291886010284,
+    "wheel_continuous_torque_nm": 2.093400167084378,
+    "wheel_peak_torque_nm": 3.1401002506265665,
+    "wheel_rated_speed_rad_s": 59.82592010097471,
+    "wheel_no_load_speed_rad_s": 61.484207864967615,
+    "xml_sha256": "d2008f0d4e8a490d5ce8bf82f19302d7b5fba24848e4a4bdeb98cfeb709e3dd7"
+  },
+  "robot_alias": "src/wheel_legged/assets/robots/robot_v2/robot_v2.2.xml",
+  "xml_sha256": "d2008f0d4e8a490d5ce8bf82f19302d7b5fba24848e4a4bdeb98cfeb709e3dd7",
+  "hardware": {
+    "hip_voltage": 24.0,
+    "wheel_reduction": 15.764705882352942,
+    "wheel_input_continuous": 0.15622389306599832,
+    "wheel_input_peak": 0.23433583959899748,
+    "wheel_input_rated_rpm": 9006.304812834225,
+    "wheel_input_no_load_rpm": 9255.946524064171,
+    "wheel_efficiency": 0.85,
+    "wheel_radius": 0.058000005782,
+    "torque_margin": 1.0
+  },
+  "recipe": {
+    "variant": "jump",
+    "physics_dt": 0.005,
+    "decimation": 4,
+    "episode_seconds": 20.0,
+    "obs_lag_range": [
+      0,
+      3
+    ],
+    "action_lag_range": [
+      0,
+      3
+    ],
+    "observation_noise": [
+      0.05,
+      0.02,
+      0.015,
+      0.25,
+      0.008
+    ],
+    "obs_history_capacity": 10,
+    "action_history_capacity": 10,
+    "hip_zero_bias_rad": 0.02,
+    "imu_tilt_bias_deg": [
+      0.45,
+      0.45
+    ],
+    "base_mass_scale": [
+      0.98,
+      1.02
+    ],
+    "other_mass_scale": [
+      0.98,
+      1.02
+    ],
+    "base_com_range": [
+      0.004,
+      0.004,
+      0.004
+    ],
+    "gain_scale": [
+      0.97,
+      1.03
+    ],
+    "hip_effort_scale": [
+      0.96,
+      1.02
+    ],
+    "wheel_effort_scale": [
+      0.96,
+      1.02
+    ],
+    "reset_gain_min_steps": 720,
+    "wheel_static_mu": [
+      0.35,
+      1.3
+    ],
+    "wheel_dynamic_mu": [
+      0.4,
+      1.0
+    ],
+    "base_mu": [
+      0.01,
+      0.1
+    ],
+    "restitution": [
+      0.02,
+      0.2
+    ],
+    "material_buckets": 64,
+    "hip_friction": [
+      0.3,
+      1.1
+    ],
+    "hip_viscous": [
+      0.0,
+      0.07
+    ],
+    "wheel_friction": [
+      0.0,
+      0.08
+    ],
+    "wheel_viscous": [
+      0.0,
+      0.005
+    ],
+    "passive_friction": [
+      0.05,
+      0.15
+    ],
+    "passive_viscous": [
+      0.01,
+      0.025
+    ],
+    "gas_spring_b0_scale": [
+      0.97,
+      1.03
+    ],
+    "gas_spring_b1_scale": [
+      0.96,
+      1.04
+    ],
+    "gas_spring_friction": [
+      23.0,
+      37.0
+    ],
+    "push_interval": [
+      5.0,
+      10.0
+    ],
+    "push_speed": 0.0,
+    "external_force": 0.0,
+    "external_torque": 0.0,
+    "reset_tilt": 0.03,
+    "contact_reward_threshold": 3.0,
+    "contact_done_threshold": 1.0,
+    "desired_contact_threshold": 5.0,
+    "tilt_limit_deg": 40.0,
+    "termination_duration_steps": 20,
+    "joint_speed_outlier": 500.0,
+    "angular_speed_outlier": 200.0,
+    "linear_speed_outlier": 100.0,
+    "observation_outlier": 120.0,
+    "observation_safety_warmup": 10,
+    "rollout_steps": 24,
+    "max_iterations": 20000,
+    "learning_rate": 5e-06,
+    "entropy_coef": 5e-05,
+    "value_loss_coef": 4.0,
+    "gamma": 0.99,
+    "lam": 0.95,
+    "epochs": 5,
+    "minibatches": 4,
+    "kl": 0.01,
+    "max_grad_norm": 1.0,
+    "clip_param": 0.2,
+    "initial_std": 1.0,
+    "hidden_dims": [
+      256,
+      128,
+      64
+    ],
+    "activation": "elu",
+    "schedule": "fixed",
+    "save_interval": 6,
+    "warm_start_std_floor": 0.06,
+    "critic_learning_rate": 5e-05,
+    "critic_warmup_iterations": 2,
+    "recover_bootstrap_checkpoint": null,
+    "recover_bootstrap_fraction": 0.0,
+    "recover_bootstrap_stable_seconds": 0.35,
+    "recover_bootstrap_max_seconds": 4.5,
+    "recover_bootstrap_tilt_deg": 12.0,
+    "recover_bootstrap_height_error": 0.05,
+    "recover_bootstrap_speed": 0.25,
+    "recover_bootstrap_angular_speed": 0.6,
+    "recover_bootstrap_fallen_fraction": 0.35,
+    "recover_bootstrap_height": 0.16,
+    "roughness": 0.0,
+    "resample_seconds": [
+      5.0,
+      15.0
+    ],
+    "height_range": [
+      0.15,
+      0.4
+    ],
+    "default_height": 0.22,
+    "standing_bank_path": null,
+    "enable_special_modes": true,
+    "repeat_standing_draw": true,
+    "standing_fraction": 0.1,
+    "standing_height_levels": [],
+    "heading_fraction": 0.5,
+    "straight_fraction": 0.0,
+    "straight_max_height_fraction": 0.0,
+    "straight_cross_track_sigma": 0.2,
+    "straight_heading_sigma": 0.1,
+    "heading_gain": 5.0,
+    "high_speed_straight_feedback": true,
+    "low_speed_straight_feedback": true,
+    "vx_range": [
+      -2.5,
+      2.5
+    ],
+    "yaw_range": [
+      -10.0,
+      10.0
+    ],
+    "heading_range": [
+      -3.141592653589793,
+      3.141592653589793
+    ],
+    "special_min_episode_seconds": 5.0,
+    "special_mode_ramp_iterations": 0,
+    "hold_height_when_stopping": true,
+    "stand_deadzone": 0.1,
+    "height_error_clip": 0.15,
+    "height_sigma": 0.001,
+    "height_square_scale": 10.0,
+    "velocity_error_clip": 1.0,
+    "velocity_sigma": 0.5,
+    "velocity_tight_sigma": 0.1,
+    "velocity_square_scale": 0.5,
+    "yaw_error_clip": 0.8,
+    "yaw_sigma": 0.25,
+    "yaw_square_scale": 0.325,
+    "zero_yaw_command_threshold": 0.02,
+    "stop_velocity_sigma": 0.1,
+    "stop_yaw_sigma": 0.12,
+    "high_stop_height_ramp_m": [
+      0.3,
+      0.33
+    ],
+    "high_stop_speed_ramp_m_s": [
+      0.15,
+      0.4
+    ],
+    "parking_feedback": false,
+    "zero_command_hold": true,
+    "stop_position_gain": 4.0,
+    "stop_velocity_damping": 2.5,
+    "normal_vx_feedback": false,
+    "stop_displacement_source": "base_xy",
+    "stop_displacement_loss": "exponential",
+    "stop_displacement_delay": 1.0,
+    "stop_displacement_scale": 0.03,
+    "orientation_amplitude": 2.0,
+    "orientation_bias": 2.0,
+    "orientation_velocity_sigma": 3.0,
+    "pitch_sigma": 0.02,
+    "roll_sigma": 0.01,
+    "no_fork_distance": 0.05,
+    "no_fork_scale": 5.0,
+    "translation_speed_range": [
+      0.0,
+      1.5
+    ],
+    "gyro_body_velocity_observation": true,
+    "gyro_frame": "command",
+    "translation_deadzone": 0.05,
+    "translation_height_range": [
+      0.15,
+      0.4
+    ],
+    "terrain_mix": null,
+    "action_std_range": [
+      0.015,
+      0.032
+    ],
+    "terrain_frontier_fraction": 0.7,
+    "terrain_descent_fraction": 0.0,
+    "continuous_rough": false,
+    "terrain_ascent_speed_range": null,
+    "small_step_speed": null,
+    "small_step_fraction": 0.0,
+    "terrain_protect_drive": false,
+    "terrain_progress_weight": 12.0,
+    "terrain_success_weight": 25.0,
+    "terrain_stall_cost": 0.0,
+    "terrain_height_penalty_scale": 1.0,
+    "translation_velocity_sigma": 0.25,
+    "translation_heading_sigma": 0.025,
+    "translation_heading_min_command": 0.1,
+    "translation_heading_min_measured": 0.0,
+    "spin_translate_fraction": 0.2,
+    "spin_translate_min_yaw": 3.5,
+    "spin_translate_zero_fraction": 0.65,
+    "spin_fork_penalty_scale": 1.0,
+    "spin_low_height_fraction": 0.0,
+    "translation_velocity_square_scale": 0.5,
+    "translation_heading_square_scale": 4.0,
+    "drive_anchor_checkpoint": null,
+    "drive_anchor_sigma": 0.25,
+    "drive_anchor_max_cost": null,
+    "drive_anchor_stationary_only": false,
+    "drive_anchor_straight_only": false,
+    "terrain_flat_reversal_anchor_scale": 1.0,
+    "terrain_flat_forward_fraction": 0.0,
+    "terrain_flat_forward_speed_range": [
+      0.5,
+      1.25
+    ],
+    "terrain_flat_forward_height_range": [
+      0.2,
+      0.3
+    ],
+    "terrain_flat_forward_speed_weight": 0.0,
+    "terrain_flat_bidirectional_focus": false,
+    "wheel_torque_soft_threshold": 1.8,
+    "hip_torque_soft_threshold": 20.0,
+    "rewards": {
+      "termination": -2500.0,
+      "leg_joint_acc": -5e-07,
+      "leg_joint_vel": -0.01,
+      "leg_joint_pair_pos_diff": -0.0,
+      "joint_torque": -0.0001,
+      "wheel_acc": -1e-08,
+      "wheel_vel": -1e-05,
+      "wheel_power": -0.0001,
+      "lin_vel_z": -0.2,
+      "ang_vel_xy": -0.1,
+      "action_smoothness_leg": -0.015,
+      "action_smoothness_wheel": -0.01,
+      "action_rate": -0.004,
+      "flat_orientation_y_v": -4.0,
+      "flat_orientation_y_exp": 1.5,
+      "flat_orientation_x_v": -6.0,
+      "flat_orientation_x_exp": 2.0,
+      "track_lin_vel_xy": 3.5,
+      "track_lin_vel_xy_tight": 1.5,
+      "track_lin_vel_xy_square": -2.5,
+      "track_ang_vel_z": 1.0,
+      "track_ang_vel_z_square": -1.0,
+      "stand_still_lin_vel": -1.2,
+      "zero_yaw_rate": -5.0,
+      "track_height_exp_tight": 4.0,
+      "track_height_square": -4.0,
+      "no_fork": -4.0,
+      "no_fork_square": -24.0,
+      "undesired_contact": -15.0,
+      "gimbal_spin_track_lin_vel_yaw_frame": 3.0,
+      "gimbal_spin_track_lin_speed": 0.5,
+      "gimbal_spin_track_lin_heading": 1.0,
+      "gimbal_spin_lin_vel_yaw_square": -1.0,
+      "gimbal_spin_heading_error_square": -0.2,
+      "gimbal_spin_stand_still_lin_vel": -1.5,
+      "gimbal_spin_stop_velocity_exp": 0.0,
+      "jump_reference_height": 4.0,
+      "jump_reference_velocity": 4.0,
+      "jump_reference_tuck": 6.0,
+      "jump_reference_yaw_rate": -28.0,
+      "jump_reference_xy_velocity": -6.0,
+      "jump_reference_xy_position": -2.5,
+      "fast_forward_speed_shortfall": -45.0,
+      "jump_reference_ang_vel_xy": -28.0,
+      "jump_reference_yaw_drift": -55.0,
+      "jump_launch_tracking": -20.0,
+      "jump_touchdown_wheel_slip": -42.0,
+      "jump_landing_ang_vel_xy": -75.0,
+      "jump_landing_support": 90.0,
+      "jump_landing_handoff": 750.0,
+      "jump_reference_clearance": 0.0,
+      "jump_reference_height_error": -2.0,
+      "jump_reference_velocity_error": -1.5,
+      "drive_action_anchor": 0.0,
+      "jump_reference_extension_error": -0.6,
+      "jump_reference_extension_alignment": -10.0,
+      "jump_reference_leg_sync": -260.0,
+      "jump_reference_tilt": -90.0,
+      "jump_reference_retraction_error": -3.0,
+      "jump_reference_clearance_gain": 600.0,
+      "jump_reference_push_speed": -14.0,
+      "jump_reference_release_speed": -18.0,
+      "jump_reference_com_launch_shortfall": -70.0,
+      "jump_reference_com_launch_overshoot": 0.0,
+      "jump_reference_com_late_push_shortfall": -40.0,
+      "jump_reference_retraction_speed": -2.5,
+      "jump_reference_stage_progress": 115.0,
+      "jump_reference_retraction_deadline": -4.0,
+      "jump_reference_landing_impact": -2.0,
+      "jump_reference_retraction_hold": -3.0,
+      "jump_reference_airborne_tuck_hold": 4.0
+    },
+    "jump": {
+      "clearance_range": [
+        0.03,
+        0.05
+      ],
+      "stand_height": 0.22,
+      "crouch_height": 0.13,
+      "extension_height": 0.46,
+      "wait_seconds": 0.1,
+      "wait_timeout": 1.5,
+      "spin_wait_timeout": null,
+      "crouch_seconds": 0.38,
+      "thrust_timeout": 1.0,
+      "flight_timeout": 1.0,
+      "landing_timeout": 1.5,
+      "stable_seconds": 0.1,
+      "landing_stable_seconds": 0.06,
+      "landing_drive_seconds": null,
+      "landing_drive_turns_only": false,
+      "straight_recovery_seconds": 0.0,
+      "airborne_seconds": 0.04,
+      "contact_force": 5.0,
+      "clearance_epsilon": 0.003,
+      "min_takeoff_speed": 0.15,
+      "min_root_rise": 0.01,
+      "clearance_tolerance": 0.01,
+      "stable_tilt": 0.175,
+      "stable_xy_speed": 0.23,
+      "stable_z_speed": 0.12,
+      "stable_yaw_rate": 0.28,
+      "trigger_requires_motion": false,
+      "stable_xy_speed_fraction": 0.35,
+      "require_landing_speed_tracking": false,
+      "stable_yaw_rate_fraction": 0.25,
+      "spin_planar_stability_limit": null,
+      "spin_landing_yaw_recovery": false,
+      "stable_height_error": 0.04,
+      "landing_radius": 0.2,
+      "max_position_error": 0.45,
+      "gravity": 9.804,
+      "clearance_scale": 10.0,
+      "clearance_measurement": "wheels_and_base"
+    },
+    "flight_pitch_impulse_rad_s": 0.25,
+    "hip_target_limit": null,
+    "dual_teacher": {
+      "drive_checkpoint": "logs/jump/rb21_height_v10/drive/model_final.pt",
+      "jump_checkpoint": "logs/jump/rb21_height_v10/base/model.pt",
+      "drive_coef": 120.0,
+      "stop_coef": 100.0,
+      "jump_coef": 0.0,
+      "jump_vx_limit": 0.5,
+      "command_threshold": 0.15,
+      "huber_delta": 0.5
+    },
+    "jump_reference": {
+      "trajectory": "extend_then_tuck",
+      "track_planar": true,
+      "track_clearance": true,
+      "clearance_sigma": 0.015,
+      "clearance_gain_cap": 0.53,
+      "command_lead_seconds": 0.08,
+      "extension_leg_length": 0.382,
+      "extension_tolerance": 0.005,
+      "extension_fore_aft_limit": 0.04,
+      "extension_requires_alignment": false,
+      "extension_sigma": 0.04,
+      "extension_ramp_seconds": 0.22,
+      "crouch_ramp_seconds": 0.14,
+      "min_flight_reference_seconds": 0.12,
+      "sequence_only": true,
+      "ballistic_airborne_reference": true,
+      "predicted_landing_reference": true,
+      "landing_error_at_touch": true,
+      "retraction_distance": 0.12,
+      "retraction_seconds": 0.1,
+      "airborne_tuck_hold_seconds": 0.12,
+      "retraction_tolerance": 0.025,
+      "retraction_is_minimum": true,
+      "alignment_during_retraction": true,
+      "sync_all_jump_phases": true,
+      "push_speed_target": 3.15,
+      "com_launch_speed_target": 2.6,
+      "com_late_push_speed_target": 2.2,
+      "com_late_push_start_length": 0.27,
+      "com_late_push_speed_sigma": 0.5,
+      "push_speed_ramp_seconds": 0.08,
+      "sequence_speed_sigma": 0.35,
+      "retraction_speed_target": 2.8,
+      "retraction_command_height": 0.135,
+      "retraction_error_reduction": "max",
+      "retraction_reward_margin": 0.1,
+      "release_height": 0.27,
+      "thrust_ramp_seconds": 0.18,
+      "settle_seconds": 0.12,
+      "landing_tuck_hold_seconds": 0.18,
+      "landing_cushion_height": 0.18,
+      "moving_landing_cushion_height": 0.19,
+      "moving_landing_cushion_min_speed": 0.8,
+      "landing_command_follows_cushion": true,
+      "landing_reach_seconds": 0.25,
+      "landing_impact_sigma": 0.5,
+      "tuck_fraction": 0.35,
+      "wait_height_scale": 1.0,
+      "height_sigma": [
+        0.025,
+        0.015
+      ],
+      "velocity_sigma": [
+        0.6,
+        0.25
+      ],
+      "tuck_sigma": [
+        0.025,
+        0.015
+      ],
+      "tighten_start_iteration": 200,
+      "tighten_end_iteration": 600
+    },
+    "jump_observation_layout": "standard",
+    "jump_route_command_vx": false,
+    "jump_wait_uses_drive_obs": true,
+    "jump_fraction": 0.25,
+    "jump_assignment": "fixed_envs",
+    "jump_trigger_mode": "random_event",
+    "jump_interval_range_s": [
+      1.5,
+      3.5
+    ],
+    "jump_cooldown_s": 0.6,
+    "jump_event_env_fraction": 0.8,
+    "keep_drive_rewards_during_jump": true,
+    "hold_after_landing": false,
+    "resume_hip_std_floor": 0.02,
+    "jump_stand_rehearsal_fraction": 0.14,
+    "landing_stability_first": false,
+    "fast_forward_prelaunch_only": true,
+    "jump_fast_forward_fraction": 0.38,
+    "jump_fast_forward_use_stand_height": true,
+    "jump_fast_forward_vx_range": [
+      1.0,
+      2.5
+    ],
+    "jump_rehearsal_fraction": 0.85,
+    "jump_rehearsal_cases": [
+      [
+        0.0,
+        0.0,
+        false
+      ],
+      [
+        0.5,
+        0.0,
+        false
+      ],
+      [
+        1.0,
+        0.0,
+        false
+      ],
+      [
+        1.5,
+        0.0,
+        false
+      ],
+      [
+        1.9,
+        0.0,
+        false
+      ],
+      [
+        2.0,
+        0.0,
+        false
+      ],
+      [
+        2.0,
+        0.0,
+        false
+      ],
+      [
+        2.0,
+        0.0,
+        false
+      ],
+      [
+        2.0,
+        0.0,
+        false
+      ],
+      [
+        2.1,
+        0.0,
+        false
+      ],
+      [
+        2.5,
+        0.0,
+        false
+      ],
+      [
+        2.5,
+        0.0,
+        false
+      ],
+      [
+        -1.0,
+        0.0,
+        false
+      ],
+      [
+        -1.0,
+        0.0,
+        false
+      ],
+      [
+        -1.0,
+        0.0,
+        false
+      ]
+    ]
+  },
+  "deployment": null
+}

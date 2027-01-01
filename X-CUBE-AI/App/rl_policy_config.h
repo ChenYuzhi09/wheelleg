@@ -3,12 +3,12 @@
   ******************************************************************************
   * @file    rl_policy_config.h
   * @author  AST Embedded Analytics Research Platform
-  * @date    2026-12-15T20:21:44+0800
+  * @date    2027-01-01T11:47:49+0800
   * @brief   AI Tool Automatic Code Generator for Custom Layers Implementation
   ******************************************************************************
   * @attention
   *
-  * Copyright (c) 2026 STMicroelectronics.
+  * Copyright (c) 2027 STMicroelectronics.
   * All rights reserved.
   *
   * This software is licensed under terms that can be found in the LICENSE file

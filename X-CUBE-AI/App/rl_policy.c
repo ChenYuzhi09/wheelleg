@@ -2,12 +2,12 @@
   ******************************************************************************
   * @file    rl_policy.c
   * @author  AST Embedded Analytics Research Platform
-  * @date    2026-12-15T20:21:44+0800
+  * @date    2027-01-01T11:47:49+0800
   * @brief   AI Tool Automatic Code Generator for Embedded NN computing
   ******************************************************************************
   * @attention
   *
-  * Copyright (c) 2026 STMicroelectronics.
+  * Copyright (c) 2027 STMicroelectronics.
   * All rights reserved.
   *
   * This software is licensed under terms that can be found in the LICENSE file
@@ -35,14 +35,14 @@
 #define AI_NET_OBJ_INSTANCE g_rl_policy
  
 #undef AI_RL_POLICY_MODEL_SIGNATURE
-#define AI_RL_POLICY_MODEL_SIGNATURE     "0xb94b6be00497655bc25ac9bc52cd7983"
+#define AI_RL_POLICY_MODEL_SIGNATURE     "0x35c85768abb0d707cbcbb5d4fc18b784"
 
 #ifndef AI_TOOLS_REVISION_ID
 #define AI_TOOLS_REVISION_ID     ""
 #endif
 
 #undef AI_TOOLS_DATE_TIME
-#define AI_TOOLS_DATE_TIME   "2026-12-15T20:21:44+0800"
+#define AI_TOOLS_DATE_TIME   "2027-01-01T11:47:49+0800"
 
 #undef AI_TOOLS_COMPILE_TIME
 #define AI_TOOLS_COMPILE_TIME    __DATE__ " " __TIME__
@@ -64,32 +64,32 @@ AI_ARRAY_OBJ_DECLARE(
 /* Array#1 */
 AI_ARRAY_OBJ_DECLARE(
   _0_Gemm_output_0_output_array, AI_ARRAY_FORMAT_FLOAT,
-  NULL, NULL, 128, AI_STATIC)
+  NULL, NULL, 256, AI_STATIC)
 
 /* Array#2 */
 AI_ARRAY_OBJ_DECLARE(
   _1_Elu_output_0_output_array, AI_ARRAY_FORMAT_FLOAT,
-  NULL, NULL, 128, AI_STATIC)
+  NULL, NULL, 256, AI_STATIC)
 
 /* Array#3 */
 AI_ARRAY_OBJ_DECLARE(
   _2_Gemm_output_0_output_array, AI_ARRAY_FORMAT_FLOAT,
-  NULL, NULL, 96, AI_STATIC)
+  NULL, NULL, 128, AI_STATIC)
 
 /* Array#4 */
 AI_ARRAY_OBJ_DECLARE(
   _3_Elu_output_0_output_array, AI_ARRAY_FORMAT_FLOAT,
-  NULL, NULL, 96, AI_STATIC)
+  NULL, NULL, 128, AI_STATIC)
 
 /* Array#5 */
 AI_ARRAY_OBJ_DECLARE(
   _4_Gemm_output_0_output_array, AI_ARRAY_FORMAT_FLOAT,
-  NULL, NULL, 48, AI_STATIC)
+  NULL, NULL, 64, AI_STATIC)
 
 /* Array#6 */
 AI_ARRAY_OBJ_DECLARE(
   _5_Elu_output_0_output_array, AI_ARRAY_FORMAT_FLOAT,
-  NULL, NULL, 48, AI_STATIC)
+  NULL, NULL, 64, AI_STATIC)
 
 /* Array#7 */
 AI_ARRAY_OBJ_DECLARE(
@@ -99,37 +99,37 @@ AI_ARRAY_OBJ_DECLARE(
 /* Array#8 */
 AI_ARRAY_OBJ_DECLARE(
   _0_Gemm_output_0_weights_array, AI_ARRAY_FORMAT_FLOAT,
-  NULL, NULL, 4480, AI_STATIC)
+  NULL, NULL, 8960, AI_STATIC)
 
 /* Array#9 */
 AI_ARRAY_OBJ_DECLARE(
   _0_Gemm_output_0_bias_array, AI_ARRAY_FORMAT_FLOAT,
-  NULL, NULL, 128, AI_STATIC)
+  NULL, NULL, 256, AI_STATIC)
 
 /* Array#10 */
 AI_ARRAY_OBJ_DECLARE(
   _2_Gemm_output_0_weights_array, AI_ARRAY_FORMAT_FLOAT,
-  NULL, NULL, 12288, AI_STATIC)
+  NULL, NULL, 32768, AI_STATIC)
 
 /* Array#11 */
 AI_ARRAY_OBJ_DECLARE(
   _2_Gemm_output_0_bias_array, AI_ARRAY_FORMAT_FLOAT,
-  NULL, NULL, 96, AI_STATIC)
+  NULL, NULL, 128, AI_STATIC)
 
 /* Array#12 */
 AI_ARRAY_OBJ_DECLARE(
   _4_Gemm_output_0_weights_array, AI_ARRAY_FORMAT_FLOAT,
-  NULL, NULL, 4608, AI_STATIC)
+  NULL, NULL, 8192, AI_STATIC)
 
 /* Array#13 */
 AI_ARRAY_OBJ_DECLARE(
   _4_Gemm_output_0_bias_array, AI_ARRAY_FORMAT_FLOAT,
-  NULL, NULL, 48, AI_STATIC)
+  NULL, NULL, 64, AI_STATIC)
 
 /* Array#14 */
 AI_ARRAY_OBJ_DECLARE(
   action_weights_array, AI_ARRAY_FORMAT_FLOAT,
-  NULL, NULL, 288, AI_STATIC)
+  NULL, NULL, 384, AI_STATIC)
 
 /* Array#15 */
 AI_ARRAY_OBJ_DECLARE(
@@ -141,84 +141,84 @@ AI_ARRAY_OBJ_DECLARE(
 AI_TENSOR_OBJ_DECLARE(
   _0_Gemm_output_0_bias, AI_STATIC,
   0, 0x0,
-  AI_SHAPE_INIT(4, 1, 128, 1, 1), AI_STRIDE_INIT(4, 4, 4, 512, 512),
+  AI_SHAPE_INIT(4, 1, 256, 1, 1), AI_STRIDE_INIT(4, 4, 4, 1024, 1024),
   1, &_0_Gemm_output_0_bias_array, NULL)
 
 /* Tensor #1 */
 AI_TENSOR_OBJ_DECLARE(
   _0_Gemm_output_0_output, AI_STATIC,
   1, 0x0,
-  AI_SHAPE_INIT(4, 1, 128, 1, 1), AI_STRIDE_INIT(4, 4, 4, 512, 512),
+  AI_SHAPE_INIT(4, 1, 256, 1, 1), AI_STRIDE_INIT(4, 4, 4, 1024, 1024),
   1, &_0_Gemm_output_0_output_array, NULL)
 
 /* Tensor #2 */
 AI_TENSOR_OBJ_DECLARE(
   _0_Gemm_output_0_weights, AI_STATIC,
   2, 0x0,
-  AI_SHAPE_INIT(4, 35, 128, 1, 1), AI_STRIDE_INIT(4, 4, 140, 17920, 17920),
+  AI_SHAPE_INIT(4, 35, 256, 1, 1), AI_STRIDE_INIT(4, 4, 140, 35840, 35840),
   1, &_0_Gemm_output_0_weights_array, NULL)
 
 /* Tensor #3 */
 AI_TENSOR_OBJ_DECLARE(
   _1_Elu_output_0_output, AI_STATIC,
   3, 0x0,
-  AI_SHAPE_INIT(4, 1, 128, 1, 1), AI_STRIDE_INIT(4, 4, 4, 512, 512),
+  AI_SHAPE_INIT(4, 1, 256, 1, 1), AI_STRIDE_INIT(4, 4, 4, 1024, 1024),
   1, &_1_Elu_output_0_output_array, NULL)
 
 /* Tensor #4 */
 AI_TENSOR_OBJ_DECLARE(
   _2_Gemm_output_0_bias, AI_STATIC,
   4, 0x0,
-  AI_SHAPE_INIT(4, 1, 96, 1, 1), AI_STRIDE_INIT(4, 4, 4, 384, 384),
+  AI_SHAPE_INIT(4, 1, 128, 1, 1), AI_STRIDE_INIT(4, 4, 4, 512, 512),
   1, &_2_Gemm_output_0_bias_array, NULL)
 
 /* Tensor #5 */
 AI_TENSOR_OBJ_DECLARE(
   _2_Gemm_output_0_output, AI_STATIC,
   5, 0x0,
-  AI_SHAPE_INIT(4, 1, 96, 1, 1), AI_STRIDE_INIT(4, 4, 4, 384, 384),
+  AI_SHAPE_INIT(4, 1, 128, 1, 1), AI_STRIDE_INIT(4, 4, 4, 512, 512),
   1, &_2_Gemm_output_0_output_array, NULL)
 
 /* Tensor #6 */
 AI_TENSOR_OBJ_DECLARE(
   _2_Gemm_output_0_weights, AI_STATIC,
   6, 0x0,
-  AI_SHAPE_INIT(4, 128, 96, 1, 1), AI_STRIDE_INIT(4, 4, 512, 49152, 49152),
+  AI_SHAPE_INIT(4, 256, 128, 1, 1), AI_STRIDE_INIT(4, 4, 1024, 131072, 131072),
   1, &_2_Gemm_output_0_weights_array, NULL)
 
 /* Tensor #7 */
 AI_TENSOR_OBJ_DECLARE(
   _3_Elu_output_0_output, AI_STATIC,
   7, 0x0,
-  AI_SHAPE_INIT(4, 1, 96, 1, 1), AI_STRIDE_INIT(4, 4, 4, 384, 384),
+  AI_SHAPE_INIT(4, 1, 128, 1, 1), AI_STRIDE_INIT(4, 4, 4, 512, 512),
   1, &_3_Elu_output_0_output_array, NULL)
 
 /* Tensor #8 */
 AI_TENSOR_OBJ_DECLARE(
   _4_Gemm_output_0_bias, AI_STATIC,
   8, 0x0,
-  AI_SHAPE_INIT(4, 1, 48, 1, 1), AI_STRIDE_INIT(4, 4, 4, 192, 192),
+  AI_SHAPE_INIT(4, 1, 64, 1, 1), AI_STRIDE_INIT(4, 4, 4, 256, 256),
   1, &_4_Gemm_output_0_bias_array, NULL)
 
 /* Tensor #9 */
 AI_TENSOR_OBJ_DECLARE(
   _4_Gemm_output_0_output, AI_STATIC,
   9, 0x0,
-  AI_SHAPE_INIT(4, 1, 48, 1, 1), AI_STRIDE_INIT(4, 4, 4, 192, 192),
+  AI_SHAPE_INIT(4, 1, 64, 1, 1), AI_STRIDE_INIT(4, 4, 4, 256, 256),
   1, &_4_Gemm_output_0_output_array, NULL)
 
 /* Tensor #10 */
 AI_TENSOR_OBJ_DECLARE(
   _4_Gemm_output_0_weights, AI_STATIC,
   10, 0x0,
-  AI_SHAPE_INIT(4, 96, 48, 1, 1), AI_STRIDE_INIT(4, 4, 384, 18432, 18432),
+  AI_SHAPE_INIT(4, 128, 64, 1, 1), AI_STRIDE_INIT(4, 4, 512, 32768, 32768),
   1, &_4_Gemm_output_0_weights_array, NULL)
 
 /* Tensor #11 */
 AI_TENSOR_OBJ_DECLARE(
   _5_Elu_output_0_output, AI_STATIC,
   11, 0x0,
-  AI_SHAPE_INIT(4, 1, 48, 1, 1), AI_STRIDE_INIT(4, 4, 4, 192, 192),
+  AI_SHAPE_INIT(4, 1, 64, 1, 1), AI_STRIDE_INIT(4, 4, 4, 256, 256),
   1, &_5_Elu_output_0_output_array, NULL)
 
 /* Tensor #12 */
@@ -239,7 +239,7 @@ AI_TENSOR_OBJ_DECLARE(
 AI_TENSOR_OBJ_DECLARE(
   action_weights, AI_STATIC,
   14, 0x0,
-  AI_SHAPE_INIT(4, 48, 6, 1, 1), AI_STRIDE_INIT(4, 4, 192, 1152, 1152),
+  AI_SHAPE_INIT(4, 64, 6, 1, 1), AI_STRIDE_INIT(4, 4, 256, 1536, 1536),
   1, &action_weights_array, NULL)
 
 /* Tensor #15 */
@@ -390,14 +390,14 @@ AI_LAYER_OBJ_DECLARE(
 AI_NETWORK_OBJ_DECLARE(
   AI_NET_OBJ_INSTANCE, AI_STATIC,
   AI_BUFFER_INIT(AI_FLAG_NONE,  AI_BUFFER_FORMAT_U8,
-    AI_BUFFER_SHAPE_INIT(AI_SHAPE_BCWH, 4, 1, 87768, 1, 1),
-    87768, NULL, NULL),
+    AI_BUFFER_SHAPE_INIT(AI_SHAPE_BCWH, 4, 1, 203032, 1, 1),
+    203032, NULL, NULL),
   AI_BUFFER_INIT(AI_FLAG_NONE,  AI_BUFFER_FORMAT_U8,
-    AI_BUFFER_SHAPE_INIT(AI_SHAPE_BCWH, 4, 1, 896, 1, 1),
-    896, NULL, NULL),
+    AI_BUFFER_SHAPE_INIT(AI_SHAPE_BCWH, 4, 1, 1536, 1, 1),
+    1536, NULL, NULL),
   AI_TENSOR_LIST_IO_OBJ_INIT(AI_FLAG_NONE, AI_RL_POLICY_IN_NUM, &observation_output),
   AI_TENSOR_LIST_IO_OBJ_INIT(AI_FLAG_NONE, AI_RL_POLICY_OUT_NUM, &action_output),
-  &_0_Gemm_output_0_layer, 0x136378ed, NULL)
+  &_0_Gemm_output_0_layer, 0x5bba37fa, NULL)
 
 #else
 
@@ -406,18 +406,18 @@ AI_NETWORK_OBJ_DECLARE(
   AI_BUFFER_ARRAY_OBJ_INIT_STATIC(
   	AI_FLAG_NONE, 1,
     AI_BUFFER_INIT(AI_FLAG_NONE,  AI_BUFFER_FORMAT_U8,
-      AI_BUFFER_SHAPE_INIT(AI_SHAPE_BCWH, 4, 1, 87768, 1, 1),
-      87768, NULL, NULL)
+      AI_BUFFER_SHAPE_INIT(AI_SHAPE_BCWH, 4, 1, 203032, 1, 1),
+      203032, NULL, NULL)
   ),
   AI_BUFFER_ARRAY_OBJ_INIT_STATIC(
   	AI_FLAG_NONE, 1,
     AI_BUFFER_INIT(AI_FLAG_NONE,  AI_BUFFER_FORMAT_U8,
-      AI_BUFFER_SHAPE_INIT(AI_SHAPE_BCWH, 4, 1, 896, 1, 1),
-      896, NULL, NULL)
+      AI_BUFFER_SHAPE_INIT(AI_SHAPE_BCWH, 4, 1, 1536, 1, 1),
+      1536, NULL, NULL)
   ),
   AI_TENSOR_LIST_IO_OBJ_INIT(AI_FLAG_NONE, AI_RL_POLICY_IN_NUM, &observation_output),
   AI_TENSOR_LIST_IO_OBJ_INIT(AI_FLAG_NONE, AI_RL_POLICY_OUT_NUM, &action_output),
-  &_0_Gemm_output_0_layer, 0x136378ed, NULL)
+  &_0_Gemm_output_0_layer, 0x5bba37fa, NULL)
 
 #endif	/*(AI_TOOLS_API_VERSION < AI_TOOLS_API_VERSION_1_5)*/
 
@@ -433,20 +433,20 @@ ai_bool rl_policy_configure_activations(
   if (ai_platform_get_activations_map(g_rl_policy_activations_map, 1, params)) {
     /* Updating activations (byte) offsets */
     
-    observation_output_array.data = AI_PTR(g_rl_policy_activations_map[0] + 244);
-    observation_output_array.data_start = AI_PTR(g_rl_policy_activations_map[0] + 244);
-    _0_Gemm_output_0_output_array.data = AI_PTR(g_rl_policy_activations_map[0] + 384);
-    _0_Gemm_output_0_output_array.data_start = AI_PTR(g_rl_policy_activations_map[0] + 384);
-    _1_Elu_output_0_output_array.data = AI_PTR(g_rl_policy_activations_map[0] + 384);
-    _1_Elu_output_0_output_array.data_start = AI_PTR(g_rl_policy_activations_map[0] + 384);
+    observation_output_array.data = AI_PTR(g_rl_policy_activations_map[0] + 372);
+    observation_output_array.data_start = AI_PTR(g_rl_policy_activations_map[0] + 372);
+    _0_Gemm_output_0_output_array.data = AI_PTR(g_rl_policy_activations_map[0] + 512);
+    _0_Gemm_output_0_output_array.data_start = AI_PTR(g_rl_policy_activations_map[0] + 512);
+    _1_Elu_output_0_output_array.data = AI_PTR(g_rl_policy_activations_map[0] + 512);
+    _1_Elu_output_0_output_array.data_start = AI_PTR(g_rl_policy_activations_map[0] + 512);
     _2_Gemm_output_0_output_array.data = AI_PTR(g_rl_policy_activations_map[0] + 0);
     _2_Gemm_output_0_output_array.data_start = AI_PTR(g_rl_policy_activations_map[0] + 0);
-    _3_Elu_output_0_output_array.data = AI_PTR(g_rl_policy_activations_map[0] + 384);
-    _3_Elu_output_0_output_array.data_start = AI_PTR(g_rl_policy_activations_map[0] + 384);
+    _3_Elu_output_0_output_array.data = AI_PTR(g_rl_policy_activations_map[0] + 512);
+    _3_Elu_output_0_output_array.data_start = AI_PTR(g_rl_policy_activations_map[0] + 512);
     _4_Gemm_output_0_output_array.data = AI_PTR(g_rl_policy_activations_map[0] + 0);
     _4_Gemm_output_0_output_array.data_start = AI_PTR(g_rl_policy_activations_map[0] + 0);
-    _5_Elu_output_0_output_array.data = AI_PTR(g_rl_policy_activations_map[0] + 192);
-    _5_Elu_output_0_output_array.data_start = AI_PTR(g_rl_policy_activations_map[0] + 192);
+    _5_Elu_output_0_output_array.data = AI_PTR(g_rl_policy_activations_map[0] + 256);
+    _5_Elu_output_0_output_array.data_start = AI_PTR(g_rl_policy_activations_map[0] + 256);
     action_output_array.data = AI_PTR(g_rl_policy_activations_map[0] + 0);
     action_output_array.data_start = AI_PTR(g_rl_policy_activations_map[0] + 0);
     return true;
@@ -472,26 +472,26 @@ ai_bool rl_policy_configure_weights(
     _0_Gemm_output_0_weights_array.data = AI_PTR(g_rl_policy_weights_map[0] + 0);
     _0_Gemm_output_0_weights_array.data_start = AI_PTR(g_rl_policy_weights_map[0] + 0);
     _0_Gemm_output_0_bias_array.format |= AI_FMT_FLAG_CONST;
-    _0_Gemm_output_0_bias_array.data = AI_PTR(g_rl_policy_weights_map[0] + 17920);
-    _0_Gemm_output_0_bias_array.data_start = AI_PTR(g_rl_policy_weights_map[0] + 17920);
+    _0_Gemm_output_0_bias_array.data = AI_PTR(g_rl_policy_weights_map[0] + 35840);
+    _0_Gemm_output_0_bias_array.data_start = AI_PTR(g_rl_policy_weights_map[0] + 35840);
     _2_Gemm_output_0_weights_array.format |= AI_FMT_FLAG_CONST;
-    _2_Gemm_output_0_weights_array.data = AI_PTR(g_rl_policy_weights_map[0] + 18432);
-    _2_Gemm_output_0_weights_array.data_start = AI_PTR(g_rl_policy_weights_map[0] + 18432);
+    _2_Gemm_output_0_weights_array.data = AI_PTR(g_rl_policy_weights_map[0] + 36864);
+    _2_Gemm_output_0_weights_array.data_start = AI_PTR(g_rl_policy_weights_map[0] + 36864);
     _2_Gemm_output_0_bias_array.format |= AI_FMT_FLAG_CONST;
-    _2_Gemm_output_0_bias_array.data = AI_PTR(g_rl_policy_weights_map[0] + 67584);
-    _2_Gemm_output_0_bias_array.data_start = AI_PTR(g_rl_policy_weights_map[0] + 67584);
+    _2_Gemm_output_0_bias_array.data = AI_PTR(g_rl_policy_weights_map[0] + 167936);
+    _2_Gemm_output_0_bias_array.data_start = AI_PTR(g_rl_policy_weights_map[0] + 167936);
     _4_Gemm_output_0_weights_array.format |= AI_FMT_FLAG_CONST;
-    _4_Gemm_output_0_weights_array.data = AI_PTR(g_rl_policy_weights_map[0] + 67968);
-    _4_Gemm_output_0_weights_array.data_start = AI_PTR(g_rl_policy_weights_map[0] + 67968);
+    _4_Gemm_output_0_weights_array.data = AI_PTR(g_rl_policy_weights_map[0] + 168448);
+    _4_Gemm_output_0_weights_array.data_start = AI_PTR(g_rl_policy_weights_map[0] + 168448);
     _4_Gemm_output_0_bias_array.format |= AI_FMT_FLAG_CONST;
-    _4_Gemm_output_0_bias_array.data = AI_PTR(g_rl_policy_weights_map[0] + 86400);
-    _4_Gemm_output_0_bias_array.data_start = AI_PTR(g_rl_policy_weights_map[0] + 86400);
+    _4_Gemm_output_0_bias_array.data = AI_PTR(g_rl_policy_weights_map[0] + 201216);
+    _4_Gemm_output_0_bias_array.data_start = AI_PTR(g_rl_policy_weights_map[0] + 201216);
     action_weights_array.format |= AI_FMT_FLAG_CONST;
-    action_weights_array.data = AI_PTR(g_rl_policy_weights_map[0] + 86592);
-    action_weights_array.data_start = AI_PTR(g_rl_policy_weights_map[0] + 86592);
+    action_weights_array.data = AI_PTR(g_rl_policy_weights_map[0] + 201472);
+    action_weights_array.data_start = AI_PTR(g_rl_policy_weights_map[0] + 201472);
     action_bias_array.format |= AI_FMT_FLAG_CONST;
-    action_bias_array.data = AI_PTR(g_rl_policy_weights_map[0] + 87744);
-    action_bias_array.data_start = AI_PTR(g_rl_policy_weights_map[0] + 87744);
+    action_bias_array.data = AI_PTR(g_rl_policy_weights_map[0] + 203008);
+    action_bias_array.data_start = AI_PTR(g_rl_policy_weights_map[0] + 203008);
     return true;
   }
   AI_ERROR_TRAP(net_ctx, INIT_FAILED, NETWORK_WEIGHTS);
@@ -530,7 +530,7 @@ ai_bool ai_rl_policy_get_info(
       .api_version            = ai_platform_api_get_version(),
       .interface_api_version  = ai_platform_interface_api_get_version(),
       
-      .n_macc            = 24934,
+      .n_macc            = 55686,
       .n_inputs          = 0,
       .inputs            = NULL,
       .n_outputs         = 0,
@@ -538,7 +538,7 @@ ai_bool ai_rl_policy_get_info(
       .params            = AI_STRUCT_INIT,
       .activations       = AI_STRUCT_INIT,
       .n_nodes           = 0,
-      .signature         = 0x136378ed,
+      .signature         = 0x5bba37fa,
     };
 
     if (!ai_platform_api_get_network_report(network, &r)) return false;
@@ -577,7 +577,7 @@ ai_bool ai_rl_policy_get_report(
       .api_version            = ai_platform_api_get_version(),
       .interface_api_version  = ai_platform_interface_api_get_version(),
       
-      .n_macc            = 24934,
+      .n_macc            = 55686,
       .n_inputs          = 0,
       .inputs            = NULL,
       .n_outputs         = 0,
@@ -586,7 +586,7 @@ ai_bool ai_rl_policy_get_report(
       .map_weights       = AI_STRUCT_INIT,
       .map_activations   = AI_STRUCT_INIT,
       .n_nodes           = 0,
-      .signature         = 0x136378ed,
+      .signature         = 0x5bba37fa,
     };
 
     if (!ai_platform_api_get_network_report(network, &r)) return false;

@@ -2,6 +2,7 @@
 #define WHEELLEG_CHASSIS_H
 
 #include <math.h>
+#include <stdbool.h>
 
 #define ACTION_DIM 6
 #define WHEEL_RADIUS_M 0.058000005782f
@@ -10,6 +11,9 @@
 #define HIP_POSITION_SCALE 0.5f
 #define HIP_KP 40.0f
 #define HIP_KD 1.0f
+#define HIP_SOFT_KP 25.0f
+#define HIP_SOFT_KD 2.0f
+#define HIP_SOFT_PEAK_TORQUE_NM 35.0f
 #define WHEEL_VELOCITY_SCALE 10.0f
 #define WHEEL_VELOCITY_GAIN 0.2f
 #define WHEEL_VELOCITY_LIMIT 150.0f
@@ -32,4 +36,7 @@ static inline float wheelleg_clamp(float x, float lo, float hi)
 
 void Wheelleg_MotorTorque(float torque[ACTION_DIM], const float action[ACTION_DIM],
                          const float position[ACTION_DIM], const float velocity[ACTION_DIM]);
+void Wheelleg_MotorTorqueMode(float torque[ACTION_DIM], const float action[ACTION_DIM],
+                              const float position[ACTION_DIM], const float velocity[ACTION_DIM],
+                              bool soft_pd);
 #endif

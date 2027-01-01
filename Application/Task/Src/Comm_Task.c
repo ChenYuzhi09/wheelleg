@@ -19,7 +19,7 @@ static void Comm_SetPolicyState(bool armed, Chassis_Mode_e mode);
 static Chassis_Mode_e Comm_ReadRequestedMode(bool *online, bool *stable);
 static void Comm_SendWheelCurrent(int16_t left, int16_t right);
 static bool Comm_SetHipEnable(Chassis_Mode_e target);
-static void CAN_Send_Msg(const float torque[ACTION_DIM], float hip_kd);
+static void CAN_Send_Msg(const float torque[ACTION_DIM], float hip_kd, bool send_hips);
 
 static void Comm_RecordStartTimeout(uint32_t hip_rx_start, uint32_t wheel_rx_start)
 {
@@ -60,6 +60,8 @@ void Comm_Task(void const *argument)
   bool settling = false;
   uint32_t settle_start = 0;
   uint32_t hip_rx_start = 0, wheel_rx_start = 0;
+  uint8_t sr_hip_power = 0; /* 0=正常, 1=自救 WAIT_STILL 失能中, 2=自救重新使能确认中 */
+  uint32_t sr_power_ms = 0;
 
   Comm_SetPolicyState(false, Chassis_Off);
   Comm_Info.Chassis_Mode = Chassis_Off;
@@ -112,6 +114,8 @@ void Comm_Task(void const *argument)
                               Control_ReadLatestTorque(torque, &hip_kd);
     const bool waiting_for_feedback = motor_state == COMM_MOTORS_STARTING &&
       xTaskGetTickCount() - hips_started < pdMS_TO_TICKS(MOTOR_START_TIMEOUT_MS);
+    const bool sr_wait_still = Control_SelfRightActive() &&
+                               Control_SelfRightStage() == SR_WAIT_STILL;
 
     if (!settling && online && stable && requested_mode == Chassis_Off)
       rearm_required = false;
@@ -149,7 +153,7 @@ void Comm_Task(void const *argument)
       Comm_SetPolicyState(true, requested_mode);
       taskENTER_CRITICAL();
       if (generation == Policy_GetGeneration() && Policy_GetState() == POLICY_RUNNING)
-        CAN_Send_Msg(torque, hip_kd);
+        CAN_Send_Msg(torque, hip_kd, !sr_wait_still);
       taskEXIT_CRITICAL();
     }
     else if (drive_requested && !start_changed && waiting_for_feedback)
@@ -157,7 +161,7 @@ void Comm_Task(void const *argument)
       Comm_SetPolicyState(true, requested_mode);
       taskENTER_CRITICAL();
       if (Policy_GetState() != POLICY_EMERGENCY)
-        CAN_Send_Msg(zero_torque, 0.0f);
+        CAN_Send_Msg(zero_torque, 0.0f, !sr_wait_still);
       taskEXIT_CRITICAL();
     }
     else
@@ -171,6 +175,44 @@ void Comm_Task(void const *argument)
       if (drive_requested || !online) Policy_EmergencyStop();
       rearm_required = requested_mode != Chassis_Off || !online;
       last_wake = xTaskGetTickCount();
+    }
+
+    /* 自救 SR_WAIT_STILL 髋失能、下一状态重新使能（对应参考 CAN_Update_Power 10 ms 重发）。
+     * 全部在本任务发送，避免与 CAN_Send_Msg 跨线程并发写 CAN FIFO。 */
+    const uint32_t now_ms = HAL_GetTick();
+    if (sr_wait_still && motor_state != COMM_MOTORS_OFF)
+    {
+      if (sr_hip_power != 1U || now_ms - sr_power_ms >= 10U)
+      {
+        sr_power_ms = now_ms;
+        for (size_t i = 0; i < 4U; ++i)
+          DM_Motor_Command(&FDCAN2_TxFrame, &Hip_Motor[i], Motor_Disable);
+      }
+      sr_hip_power = 1U;
+    }
+    else if (sr_hip_power != 0U)
+    {
+      bool hips_enabled = true;
+      for (size_t i = 0; i < 4U; ++i)
+        if (Hip_Motor[i].Data.State != 1U)
+          hips_enabled = false;
+
+      if (motor_state == COMM_MOTORS_OFF || !drive_requested || Policy_GetState() != POLICY_RUNNING)
+      {
+        /* 掉电/急停/OFF 已由上方分支处理失能，不补发使能。 */
+        sr_hip_power = 0U;
+      }
+      else if (sr_hip_power == 1U || (!hips_enabled && now_ms - sr_power_ms >= 10U))
+      {
+        sr_power_ms = now_ms;
+        for (size_t i = 0; i < 4U; ++i)
+          DM_Motor_Command(&FDCAN2_TxFrame, &Hip_Motor[i], Motor_Enable);
+        sr_hip_power = 2U;
+      }
+      else if (hips_enabled)
+      {
+        sr_hip_power = 0U;
+      }
     }
 
     Comm_Info.CAN_Blocked_Mask = (uint8_t)BSP_FDCAN_Blocked();
@@ -337,13 +379,14 @@ static void Comm_SendWheelCurrent(int16_t left, int16_t right)
   USER_FDCAN_AddMessageToTxFifoQ(&FDCAN3_TxFrame);
 }
 
-static void CAN_Send_Msg(const float torque[ACTION_DIM], float hip_kd)
+static void CAN_Send_Msg(const float torque[ACTION_DIM], float hip_kd, bool send_hips)
 {
   if (BSP_FDCAN_Blocked()) return;
   const float left_wheel_nm = torque[4] * Control_MotorSign[4];
   const float right_wheel_nm = torque[5] * Control_MotorSign[5];
   Comm_SendWheelCurrent(Comm_TorqueToC620(left_wheel_nm), Comm_TorqueToC620(right_wheel_nm));
 
+  if (!send_hips) return;
   for (size_t i = 0; i < sizeof Hip_Motor / sizeof Hip_Motor[0]; ++i)
   {
     if (BSP_FDCAN_Blocked()) return;

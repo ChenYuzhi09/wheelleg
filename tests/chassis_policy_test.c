@@ -34,6 +34,10 @@ bool Control_ReadJointFeedback(float position[ACTION_DIM], float velocity[ACTION
     return true;
 }
 bool Control_ReadJumpFeedback(Control_JumpFeedback_t *fb) { (void)fb; return false; }
+void Control_SelfRightRequest(void) {}
+void Control_SelfRightStop(void) {}
+bool Control_SelfRightActive(void) { return false; }
+SelfRightStage_e Control_SelfRightStage(void) { return SR_OFF; }
 bool Control_ReadRecoveryFeedback(float force[2], float *height)
 {
     (void)force;

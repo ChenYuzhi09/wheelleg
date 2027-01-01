@@ -58,6 +58,8 @@ static PowerCtrl_SpinExit spin_exit;
 static recovery_state policy_recovery_state;
 static RecoveryGuard recovery_guard;
 static bool recovery_waiting;
+static bool policy_self_right;
+static bool policy_self_right_latched; /* 本次跌倒已触发过脚本：交 Normal 后防 Detect_IsFallen() 未清零导致立即重启 */
 static float quiet_seconds;
 static float handover_remaining_s;
 static bool policy_gyro_ref_valid;
@@ -217,8 +219,8 @@ void Policy_Task(void const *argument)
          * 处于恢复态时不积分遥控指令（保持速度=0、高度=0.20 m）；
          * 处于 Chassis_Spin（小陀螺）且未恢复时，按进入小陀螺时刻的朝向作为平移参考系；
          * 处于 Chassis_Jump（跳跃）且未恢复时，空闲行走固定腿长 0.22 m 并由 ch4 触发跳跃。 */
-        const bool gyro_active = armed && !policy_recovery_state.active && (active_mode == Chassis_Spin);
-        const bool jump_active = armed && !policy_recovery_state.active && (active_mode == Chassis_Jump);
+        const bool gyro_active = armed && !policy_recovery_state.active && !policy_self_right && (active_mode == Chassis_Spin);
+        const bool jump_active = armed && !policy_recovery_state.active && !policy_self_right && (active_mode == Chassis_Jump);
         if (active_mode != Chassis_Follow || policy_recovery_state.active)
             spin_exit = (PowerCtrl_SpinExit){0};
         else if (policy_last_mode == Chassis_Spin && fabsf(spin_drive.yaw_rad_s) >= 3.5f)
@@ -236,18 +238,76 @@ void Policy_Task(void const *argument)
         }
         Policy_GyroCmd_t gyro_cmd = {0.0f, 0.0f, 0.0f};
         float jump_trigger = 0.0f;
-        const bool sensors_fresh = Policy_Observation_Update(armed && !policy_recovery_state.active,
+        const bool sensors_fresh = Policy_Observation_Update(armed && !policy_recovery_state.active && !policy_self_right,
                                                              gyro_active, jump_active,
                                                              &gyro_cmd, &jump_trigger);
-        const bool run_policy = armed && sensors_fresh;
 
-        Pipeline_SetRunning(&pipeline, run_policy);
-
-        if (run_policy)
+        /* 翻倒自救完全由 Detect_IsFallen() 自动触发：先执行脚本化拨正/摆腿，SWING 完成后直接切回 Normal（暂不切入 RL recover）。
+         * SWING 结束时倾角通常仍大于 POLICY_FALL_CLEAR_DEG(35°)，故锁存本次跌倒，待机身回正 Detect_IsFallen() 清零后才允许再次触发。 */
+        const bool fallen_now = Detect_IsFallen();
+        if (!armed || !fallen_now)
+            policy_self_right_latched = false;
+        if (armed && !policy_self_right && !policy_recovery_state.active && fallen_now && !policy_self_right_latched)
         {
-            /* 1. 从 Detect_Task 读取跌倒检测结果（以及预留的手动 Chassis_Recover 入口）：
-             *    - 无论在 Normal、小陀螺还是跳跃模式下跌倒，Detect_IsFallen() 均置 true，
-             *      此处直接无缝切入 Recover（清除跨模式动作历史，控制环渐入）。 */
+            jump_course = (JumpCourse){0};
+            taskENTER_CRITICAL();
+            memset(Policy_Info.previous_action, 0, sizeof Policy_Info.previous_action);
+            pipeline.has_history = false;
+            taskEXIT_CRITICAL();
+            recovery_waiting = false;
+            policy_recovery_state.stable_seconds = 0.0f;
+            recovery_guard = (RecoveryGuard){0};
+            handover_remaining_s = 0.0f;
+            policy_gyro_ref_valid = false;
+            Policy_Jump_Reset(false, false);
+            Policy_Info.jump_phase = (uint8_t)Jump_Idle;
+            Policy_Info.command[0] = 0.0f;
+            Policy_Info.command[1] = 0.0f;
+            Policy_Info.command[2] = 0.0f;
+            Policy_Info.height_target_m = POLICY_HEIGHT_DEFAULT_M;
+            policy_self_right_latched = true;
+            Control_SelfRightRequest();
+            policy_self_right = true;
+        }
+
+        const bool run_policy = armed && sensors_fresh && !policy_self_right;
+        /* 脚本自救期间保持 pipeline RUNNING，保证 Comm_Task 持续下发 Control_Task 的自救力矩。 */
+        Pipeline_SetRunning(&pipeline, run_policy || (armed && policy_self_right));
+
+        if (armed && policy_self_right)
+        {
+            (void)Policy_RecoveryBegin; /* RL recover 暂不接入，保留原入口函数避免未引用告警 */
+            float tail[7];
+            Wheelleg_NormalTail(tail);
+            memcpy(Policy_Info.tail, tail, sizeof tail);
+
+            if (Policy_GetState() == POLICY_RUNNING &&
+                Control_SelfRightStage() == SR_HANDOFF)
+            {
+                /* SWING 已把双腿摆到交接窗口，直接以 Normal 策略接管（recovering=false，走正常 PD 与力矩包络）。
+                 * RunPolicy 成功后再停止脚本并清指令渐入，避免交接帧清空力矩造成空窗。 */
+                const PolicyFrame frame = {
+                    .height = Policy_Info.height_target_m,
+                    .command = Policy_Info.command,
+                    .gyro = Policy_Info.body_gyro,
+                    .gravity = Policy_Info.body_gravity,
+                    .position = Policy_Info.joint_pos,
+                    .velocity = Policy_Info.joint_vel,
+                    .tail = tail,
+                };
+                if (RunPolicy(&frame) == CUBE_AI_OK)
+                {
+                    Control_SelfRightStop();
+                    policy_self_right = false;
+                    handover_remaining_s = POLICY_RECOVER_RAMP_S;
+                }
+            }
+            policy_last_mode = active_mode;
+        }
+        else if (run_policy)
+        {
+            /* 1. 跌倒切入已在上方统一由 Detect_IsFallen() 触发（先走脚本化前置自救，再交回 Normal）；
+             *    此处保留从恢复交接回 Normal 时的指令渐入。 */
             if (!policy_recovery_state.active && handover_remaining_s > 0.0f)
             {
                 const float gain = Recovery_CommandGain(&handover_remaining_s, CONTROL_PERIOD_S);
@@ -255,31 +315,7 @@ void Policy_Task(void const *argument)
                     Policy_Info.command[i] *= gain;
                 gyro_cmd.speed *= gain;
             }
-            if (!policy_recovery_state.active)
-            {
-                const bool manual_enter = (active_mode == Chassis_Recover) && (policy_last_mode != Chassis_Recover);
-                if (manual_enter || Detect_IsFallen())
-                {
-                    jump_course = (JumpCourse){0};
-                    taskENTER_CRITICAL();
-                    memset(Policy_Info.previous_action, 0, sizeof Policy_Info.previous_action);
-                    pipeline.has_history = false;
-                    taskEXIT_CRITICAL();
-                    Policy_RecoveryBegin(&policy_recovery_state);
-                    recovery_waiting = Policy_Info.body_gravity[2] > .5f;
-                    quiet_seconds = 0;
-                    recovery_guard = (RecoveryGuard){0};
-                    handover_remaining_s = 0.0f;
-                    policy_gyro_ref_valid = false;
-                    Policy_Jump_Reset(false, false);
-                    Policy_Info.jump_phase = (uint8_t)Jump_Idle;
-                    /* 切入 Recover 当帧即清零速度并回归标称高度 0.20 m，与训练约定一致。 */
-                    Policy_Info.command[0] = 0.0f;
-                    Policy_Info.command[1] = 0.0f;
-                    Policy_Info.command[2] = 0.0f;
-                    Policy_Info.height_target_m = POLICY_HEIGHT_DEFAULT_M;
-                }
-            }
+            /* 跌倒切入逻辑已上移至 Detect_IsFallen() 统一入口（走前置脚本自救，SWING 后回 Normal）。 */
 
             if (policy_recovery_state.active)
                 spin_exit = (PowerCtrl_SpinExit){0};
@@ -307,7 +343,8 @@ void Policy_Task(void const *argument)
                 const float gz = Policy_Info.body_gyro[2];
                 const float angular_speed = sqrtf(gx * gx + gy * gy + gz * gz);
 
-                /* An IMU quiet interval rejects free fall; it cannot prove base contact. */
+                /* 跌倒后先全部卸力，等待连续静止 RECOVER_UNLOAD_QUIET_S (1.0 s) 后再启动起身策略，
+                 * 避免跌倒瞬间或前方有障碍阻挡时带力矩硬顶翻车。 */
                 if (recovery_waiting)
                 {
                     float acc[3];
@@ -317,32 +354,41 @@ void Policy_Task(void const *argument)
                     const float norm = sqrtf(acc[0] * acc[0] + acc[1] * acc[1] + acc[2] * acc[2]);
                     const bool quiet = angular_speed <= RECOVER_STABLE_ANGULAR_SPEED &&
                                        fabsf(norm - GravityAccel) < .15f * GravityAccel;
-                    quiet_seconds = quiet ? quiet_seconds + CONTROL_PERIOD_S : 0;
-                    recovery_waiting = quiet_seconds < .06f && Policy_Info.body_gravity[2] > 0;
+                    quiet_seconds = quiet ? quiet_seconds + CONTROL_PERIOD_S : 0.0f;
+                    recovery_waiting = quiet_seconds < RECOVER_UNLOAD_QUIET_S - 1.0e-5f;
                 }
-                Policy_RecoveryTail(&policy_recovery_state, tail, CONTROL_PERIOD_S,
-                              Policy_Info.body_gravity[2], wheel_force,
-                              height_error, speed, angular_speed);
+                if (recovery_waiting)
+                {
+                    Wheelleg_NormalTail(tail);
+                    tail[0] = 0.0f;
+                    tail[RECOVER_FLAG_IDX - NORMAL_FLAG_IDX] = 1.0f;
+                }
+                else
+                {
+                    Policy_RecoveryTail(&policy_recovery_state, tail, CONTROL_PERIOD_S,
+                                  Policy_Info.body_gravity[2], wheel_force,
+                                  height_error, speed, angular_speed);
 
-                if (policy_recovery_state.active)
-                {
-                    const bool wheels_on_ground = support_ok &&
-                                                  wheel_force[0] > WHEEL_CONTACT_THRESHOLD &&
-                                                  wheel_force[1] > WHEEL_CONTACT_THRESHOLD;
-                    if (RecoveryGuard_Update(&recovery_guard, wheels_on_ground,
-                                             Policy_Info.body_gravity[2],
-                                             Policy_Info.joint_vel[4] * WHEEL_RADIUS_M,
-                                             Policy_Info.joint_vel[5] * WHEEL_RADIUS_M,
-                                             angular_speed, CONTROL_PERIOD_S))
+                    if (policy_recovery_state.active)
                     {
-                        policy_recovery_state.active = false;
-                        policy_recovery_state.stable_seconds = 0.0f;
-                        Wheelleg_NormalTail(tail);
+                        const bool wheels_on_ground = support_ok &&
+                                                      wheel_force[0] > WHEEL_CONTACT_THRESHOLD &&
+                                                      wheel_force[1] > WHEEL_CONTACT_THRESHOLD;
+                        if (RecoveryGuard_Update(&recovery_guard, wheels_on_ground,
+                                                 Policy_Info.body_gravity[2],
+                                                 Policy_Info.joint_vel[4] * WHEEL_RADIUS_M,
+                                                 Policy_Info.joint_vel[5] * WHEEL_RADIUS_M,
+                                                 angular_speed, CONTROL_PERIOD_S))
+                        {
+                            policy_recovery_state.active = false;
+                            policy_recovery_state.stable_seconds = 0.0f;
+                            Wheelleg_NormalTail(tail);
+                        }
                     }
-                }
-                if (!policy_recovery_state.active)
-                {
-                    handover_remaining_s = POLICY_RECOVER_RAMP_S;
+                    if (!policy_recovery_state.active)
+                    {
+                        handover_remaining_s = POLICY_RECOVER_RAMP_S;
+                    }
                 }
             }
             else if (exiting_spin)
@@ -507,6 +553,9 @@ static void Policy_Init(void)
 // 重置观测，以及释放内存
 static void Policy_ResetRuntimeState(void)
 {
+    Control_SelfRightStop();
+    policy_self_right = false;
+    policy_self_right_latched = false;
     follow_drive = (PowerCtrl_Follow){0};
     spin_drive = (PowerCtrl_Spin){0};
     spin_exit = (PowerCtrl_SpinExit){0};
@@ -685,7 +734,9 @@ static float Policy_Jump_HeightTarget(void)
         const float cap = (policy_jump.push_speed_xy >= POLICY_JUMP_MOVING_CUSHION_MIN_V_MPS)
                               ? POLICY_JUMP_MOVING_CUSHION_M
                               : POLICY_JUMP_LANDING_CUSHION_M;
-        const float low = fmaxf(POLICY_JUMP_CROUCH_HEIGHT_M,
+        /* 对齐仿真 landing_cushion_height：floor 为 max(crouch_height, retraction_command_height)。 */
+        const float cushion_floor = fmaxf(POLICY_JUMP_CROUCH_HEIGHT_M, POLICY_JUMP_RETRACTION_CMD_HEIGHT_M);
+        const float low = fmaxf(cushion_floor,
                                 fminf(policy_jump.root_at_touch, cap));
         if (policy_jump.age < POLICY_JUMP_LANDING_TUCK_HOLD_S)
         {
@@ -1219,7 +1270,6 @@ static CubeAi_Status RunPolicy(const PolicyFrame *frame)
             Policy_EmergencyStop();
             return CUBE_AI_RUNTIME_ERROR;
         }
-        JumpCourse_Action(&jump_course, policy_jump.phase, policy_yaw, frame->gyro[2], frame->command[0], action);
         Policy_JumpPitchTrim(&policy_jump, frame->command[0], frame->gyro[1], action);
     }
     if (policy_recovery_state.active)

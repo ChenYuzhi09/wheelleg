@@ -230,4 +230,26 @@ static inline void Recovery_LimitTorque(HipHandover *s, float tau[6], const floa
     tau[4] *= ramp;
     tau[5] *= ramp;
 }
+
+/* Scripted pre-retract self-righting (VMC state machine lives in Control_Task.c).
+ * Triggered solely by Detect_IsFallen() from Policy_Task; SR_HANDOFF hands over to
+ * the Normal policy in place of reference READY_RETRACT. */
+typedef enum
+{
+    SR_OFF = 0,
+    SR_WAIT_STILL,
+    SR_CONFIRM,
+    SR_IDLE,
+    SR_WAIT_GRAVITY,
+    SR_SYNC,
+    SR_TURN_OVER,
+    SR_SWING,
+    SR_RETRY,
+    SR_HANDOFF
+} SelfRightStage_e;
+
+void Control_SelfRightRequest(void);
+void Control_SelfRightStop(void);
+bool Control_SelfRightActive(void);
+SelfRightStage_e Control_SelfRightStage(void);
 #endif // CONTROL_TASK_H

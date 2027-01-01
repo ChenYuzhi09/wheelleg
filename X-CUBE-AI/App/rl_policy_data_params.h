@@ -2,10 +2,10 @@
   ******************************************************************************
   * @file    rl_policy_data_params.h
   * @author  AST Embedded Analytics Research Platform
-  * @date    2026-12-15T20:21:44+0800
+  * @date    2027-01-01T11:47:49+0800
   * @brief   AI Tool Automatic Code Generator for Embedded NN computing
   ******************************************************************************
-  * Copyright (c) 2026 STMicroelectronics.
+  * Copyright (c) 2027 STMicroelectronics.
   * All rights reserved.
   *
   * This software is licensed under terms that can be found in the LICENSE file
@@ -28,18 +28,18 @@
 
 
 #define AI_RL_POLICY_DATA_ACTIVATIONS_SIZES \
-  { 896, }
-#define AI_RL_POLICY_DATA_ACTIVATIONS_SIZE     (896)
+  { 1536, }
+#define AI_RL_POLICY_DATA_ACTIVATIONS_SIZE     (1536)
 #define AI_RL_POLICY_DATA_ACTIVATIONS_COUNT    (1)
-#define AI_RL_POLICY_DATA_ACTIVATION_1_SIZE    (896)
+#define AI_RL_POLICY_DATA_ACTIVATION_1_SIZE    (1536)
 
 
 
 #define AI_RL_POLICY_DATA_WEIGHTS_SIZES \
-  { 87768, }
-#define AI_RL_POLICY_DATA_WEIGHTS_SIZE         (87768)
+  { 203032, }
+#define AI_RL_POLICY_DATA_WEIGHTS_SIZE         (203032)
 #define AI_RL_POLICY_DATA_WEIGHTS_COUNT        (1)
-#define AI_RL_POLICY_DATA_WEIGHT_1_SIZE        (87768)
+#define AI_RL_POLICY_DATA_WEIGHT_1_SIZE        (203032)
 
 
 
