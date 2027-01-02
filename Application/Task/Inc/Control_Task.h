@@ -70,6 +70,7 @@ typedef struct
     int16_t current_raw[2];
     float wheel_rpm[2];
     bool wheels_fresh;
+    int16_t power_limit;
 } SupperCap_Info_Typedef;
 
 typedef struct

@@ -232,7 +232,7 @@
 
 /* DT7 stick deadzone and Normal-mode command limits (matched to rb21_damped_hold / jump_v4 training). */
 #define RC_STICK_DEADZONE 15          // 遥控器摇杆死区
-#define POLICY_MAX_VX_MPS 2.0f        // 最大线速度（匹配仿真 vx_range=[-2.5, 2.5] m/s；室内调试可按需下调）
+#define POLICY_MAX_VX_MPS 2.5f        // 最大线速度（匹配仿真 vx_range=[-2.5, 2.5] m/s；室内调试可按需下调）
 #define POLICY_MAX_YAW_RATE_RAD_S PI  // 最大角速度（位于仿真 yaw_range=[-10, 10] rad/s 内）
 #define POLICY_YAW_STICK_SIGN (-1.0f) // YAW的旋转方向
 
@@ -299,7 +299,7 @@
 #define POLICY_JUMP_CROUCH_TOTAL_S 0.32f         /* 下蹲斜坡和蹲底保持的总时长 [s]，到时进入 THRUST（对齐 50 Hz jump.crouch_seconds=0.32，并用于 tail[6] 相位时长表）。 */
 #define POLICY_JUMP_THRUST_TIMEOUT_S 1.0f        /* 蹬伸阶段等待确认离地的超时 [s]，到时退出本次跳跃。 */
 #define POLICY_JUMP_FLIGHT_TIMEOUT_S 1.0f        /* 进入 FLIGHT 后等待确认触地的超时 [s]。 */
-#define POLICY_JUMP_LANDING_TIMEOUT_S 1.5f       /* 进入 LAND 后等待站稳的最长时长 [s]。 */
+#define POLICY_JUMP_LANDING_TIMEOUT_S 0.3f       /* 进入 LAND 后等待站稳的最长时长 [s]。 */
 #define POLICY_JUMP_AIRBORNE_CONFIRM_S 0.04f     /* 双轮无接触且竖直加速度低于阈值须连续满足的时长 [s]（50 Hz 对齐）。 */
 #define POLICY_JUMP_COOLDOWN_S 0.6f              /* 跳跃完成或超时重置后，重新允许触发前的等待时长 [s]。 */
 #define POLICY_JUMP_TRIGGER_THRESHOLD 0.50f      /* 归一化拨轮 ch[4] 的绝对值达到此值时尝试起跳 [无量纲]。 */
@@ -314,7 +314,7 @@
 #define POLICY_JUMP_TOUCHDOWN_CONFIRM_S 0.04f /* 50 Hz 下普通触地连续 2 个周期。 */
 #define POLICY_JUMP_IMPACT_AZ_M_S2 8.0f
 #define POLICY_JUMP_SEVERE_AZ_M_S2 20.0f
-#define POLICY_JUMP_LANDING_STABLE_S 0.06f                 /* 落地连续稳定时长 [s]（对齐 50 Hz jump.landing_stable_seconds=0.06）。 */
+#define POLICY_JUMP_LANDING_STABLE_S 0.03f                 /* 落地连续稳定时长 [s]（对齐 50 Hz jump.landing_stable_seconds=0.06）。 */
 #define POLICY_JUMP_TOUCHDOWN_FORCE_N 25.0f                /* 普通接触所需的单轮最小支持力 [N]。 */
 #define POLICY_JUMP_TOUCHDOWN_AZ_MIN_M_S2 1.0f             /* 常规着陆判定所需的竖直加速度下限 [m/s^2]（屏蔽最高点内力反冲假触地）。 */
 #define POLICY_JUMP_TOUCHDOWN_FORCE_OVERRIDE_N 120.0f      /* 强冲击着陆判定所需的单轮支持力阈值 [N]。 */

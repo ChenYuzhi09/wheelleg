@@ -54,13 +54,13 @@ typedef struct
 {
     uint32_t now_ms;
     float dt_s;
-    bool feedback_ok;          /* 六电机反馈新鲜无故障且双腿五连杆解算有效 */
-    float accel[3];            /* INS_Info.Accel 比力 [m/s^2]，静止正立沿 +z */
-    float up_x, up_z;          /* 世界向上方向在机体系 x/z 分量（= -INS_Info.Gravity[0]/[2]） */
+    bool feedback_ok; /* 六电机反馈新鲜无故障且双腿五连杆解算有效 */
+    float accel[3];   /* INS_Info.Accel 比力 [m/s^2]，静止正立沿 +z */
+    float up_x, up_z; /* 世界向上方向在机体系 x/z 分量（= -INS_Info.Gravity[0]/[2]） */
     bool attitude_ok;
-    float gyro[3];             /* INS_Info.Gyro [rad/s]，FLU */
-    float wheel_speed[2];      /* 左右轮线速度 [m/s]（仅取绝对值） */
-    SelfRightLegInput leg[2];  /* [0]=左腿（alpha1=position[0], alpha2=position[1]），[1]=右腿（position[3]/[2]） */
+    float gyro[3];            /* INS_Info.Gyro [rad/s]，FLU */
+    float wheel_speed[2];     /* 左右轮线速度 [m/s]（仅取绝对值） */
+    SelfRightLegInput leg[2]; /* [0]=左腿（alpha1=position[0], alpha2=position[1]），[1]=右腿（position[3]/[2]） */
 } SelfRightInput;
 
 typedef struct
@@ -391,7 +391,7 @@ void Control_Task(void const *argument)
                 }
                 SupperCap_Info.Buffer_Energy = ref_limit_w > 0 ? buf_energy_j : 60.0f;
                 PowerCtrl_Limit(&wheel_power_ctrl, &torque[4], &velocity[4],
-                                ref_limit_w > 0 ? ref_limit_w : 80.0f,
+                                ref_limit_w > 0 ? ref_limit_w : 60.0f,
                                 SupperCap_Info.Buffer_Energy);
                 /* 限幅前需求和新鲜的双轮电功率取较大值，掉线后只使用模型。
                  * 前端预算随 RLS 和缓冲能量变化，不向后端传递降额后的功率。 */
@@ -968,8 +968,7 @@ static float sr_gas_spring_comp(unsigned side, const SupportVirtualLeg_t *leg)
         return NAN;
     const float length = wheelleg_clamp(leg->L0, gas_spring_fit[side].min_length_m, 0.345f);
     const float x = (length - 0.260f) * 10.0f;
-    return gas_spring_fit[side].constant_N
-         + x * (gas_spring_fit[side].linear_N + x * gas_spring_fit[side].quadratic_N);
+    return gas_spring_fit[side].constant_N + x * (gas_spring_fit[side].linear_N + x * gas_spring_fit[side].quadratic_N);
 }
 
 static float sr_swing_gravity(const SelfRightLegInput *leg, float up_x, float up_z)
@@ -981,8 +980,7 @@ static float sr_swing_gravity(const SelfRightLegInput *leg, float up_x, float up
     while (i + 1U < last && length > sr_leg_com[i + 1U].length)
         ++i;
 
-    const float ratio = (length - sr_leg_com[i].length)
-        / (sr_leg_com[i + 1U].length - sr_leg_com[i].length);
+    const float ratio = (length - sr_leg_com[i].length) / (sr_leg_com[i + 1U].length - sr_leg_com[i].length);
     const float a = sr_leg_com[i].a + ratio * (sr_leg_com[i + 1U].a - sr_leg_com[i].a);
     const float b = sr_leg_com[i].b + ratio * (sr_leg_com[i + 1U].b - sr_leg_com[i].b);
     const float sn = sinf(leg->psi);
@@ -1016,13 +1014,10 @@ static void sr_plan_turn(SelfRightState *s, float pitch, uint32_t now_ms)
 {
     sr_enter(s, SR_SYNC, now_ms);
     const float cs = cosf(pitch);
-    const float hip_height = 0.280836f * fabsf(sinf(pitch)) + 0.081032f * fabsf(cs)
-        + 0.033795f * cs;
-    const float offset = acosf(wheelleg_clamp((hip_height - 0.058f)
-        / 0.32f, -1.0f, 1.0f)) + 1.80f;
+    const float hip_height = 0.280836f * fabsf(sinf(pitch)) + 0.081032f * fabsf(cs) + 0.033795f * cs;
+    const float offset = acosf(wheelleg_clamp((hip_height - 0.058f) / 0.32f, -1.0f, 1.0f)) + 1.80f;
     s->direction = pitch >= 0.0f ? 1.0f : -1.0f;
-    s->sync_psi = sr_wrap_pi(0.5f * PI - pitch
-        - s->direction * fminf(offset, PI));
+    s->sync_psi = sr_wrap_pi(0.5f * PI - pitch - s->direction * fminf(offset, PI));
 }
 
 static void sr_position_legs(SelfRightState *s, const SelfRightInput *in)
@@ -1031,21 +1026,10 @@ static void sr_position_legs(SelfRightState *s, const SelfRightInput *in)
     const bool sync = s->stage == SR_SYNC;
     const float errors[2] = {
         sr_wrap_pi(s->sync_psi - in->leg[0].psi),
-        sr_wrap_pi(s->sync_psi - in->leg[1].psi)
-    };
-    const uint8_t aligned = sync && fabsf(errors[0] - errors[1]) <= 0.02f
-        && fabsf(errors[0]) <= 0.08f
-        && fabsf(errors[1]) <= 0.08f;
+        sr_wrap_pi(s->sync_psi - in->leg[1].psi)};
+    const uint8_t aligned = sync && fabsf(errors[0] - errors[1]) <= 0.02f && fabsf(errors[0]) <= 0.08f && fabsf(errors[1]) <= 0.08f;
     float sync_tol = aligned ? 0.08f : 0.06f;
-    s->sync_stall_settling = sync && (s->sync_stall_settling
-        || now - s->last_motion_ms[0] >= 1200U
-        || now - s->last_motion_ms[1] >= 1200U)
-        && fabsf(errors[0] - errors[1]) <= 0.04f
-        && fabsf(errors[0]) <= 0.10f && fabsf(errors[1]) <= 0.10f
-        && fabsf(in->leg[0].psi_dot) <= 0.08f
-        && fabsf(in->leg[1].psi_dot) <= 0.08f
-        && fabsf(in->leg[0].length - 0.32f) <= 0.025f
-        && fabsf(in->leg[1].length - 0.32f) <= 0.025f;
+    s->sync_stall_settling = sync && (s->sync_stall_settling || now - s->last_motion_ms[0] >= 1200U || now - s->last_motion_ms[1] >= 1200U) && fabsf(errors[0] - errors[1]) <= 0.04f && fabsf(errors[0]) <= 0.10f && fabsf(errors[1]) <= 0.10f && fabsf(in->leg[0].psi_dot) <= 0.08f && fabsf(in->leg[1].psi_dot) <= 0.08f && fabsf(in->leg[0].length - 0.32f) <= 0.025f && fabsf(in->leg[1].length - 0.32f) <= 0.025f;
     if (s->sync_stall_settling)
         sync_tol = 0.10f;
     uint8_t settled = 1U;
@@ -1072,8 +1056,8 @@ static void sr_position_legs(SelfRightState *s, const SelfRightInput *in)
         {
             const float remaining = leg->psi + 2.8f;
             s->rate_ref[i] = angle <= 2.8f
-                ? fmaxf(-3.1415926f, -0.5f - 2.0f * remaining)
-                : -3.1415926f;
+                                 ? fmaxf(-3.1415926f, -0.5f - 2.0f * remaining)
+                                 : -3.1415926f;
         }
         if (s->holding[i] != reached)
         {
@@ -1122,8 +1106,7 @@ static float sr_rate_torque(SelfRightState *s, unsigned side, float dt, float ps
     if (s->derivative_valid && dt > 0.0f)
     {
         const float derivative = (error - s->previous_error[side]) / dt;
-        s->error_derivative[side] += dt / (0.020f + dt)
-            * (derivative - s->error_derivative[side]);
+        s->error_derivative[side] += dt / (0.020f + dt) * (derivative - s->error_derivative[side]);
     }
     s->previous_error[side] = error;
     float kp = 16.0f;
@@ -1156,16 +1139,11 @@ static bool SelfRight_Step(SelfRightState *s, const SelfRightInput *in, float to
         const float swing_rate_l = in->leg[0].psi_dot + in->gyro[1];
         const float swing_rate_r = in->leg[1].psi_dot + in->gyro[1];
         const bool base_stable = isfinite(raw_sq) && isfinite(in->gyro[0]) && isfinite(in->gyro[1]) &&
-            isfinite(in->gyro[2]) && isfinite(in->wheel_speed[0]) && isfinite(in->wheel_speed[1]) &&
-            fabsf(in->gyro[0]) <= 0.2f
-            && fabsf(in->gyro[1]) <= 0.2f
-            && fabsf(in->gyro[2]) <= 0.2f
-            && fabsf(in->wheel_speed[0]) <= 0.3f
-            && fabsf(in->wheel_speed[1]) <= 0.3f;
-        const bool leg_rate_ok = !in->feedback_ok
-            || (in->leg[0].valid && in->leg[1].valid &&
-                fabsf(swing_rate_l) <= 0.2f &&
-                fabsf(swing_rate_r) <= 0.2f);
+                                 isfinite(in->gyro[2]) && isfinite(in->wheel_speed[0]) && isfinite(in->wheel_speed[1]) &&
+                                 fabsf(in->gyro[0]) <= 0.2f && fabsf(in->gyro[1]) <= 0.2f && fabsf(in->gyro[2]) <= 0.2f && fabsf(in->wheel_speed[0]) <= 0.3f && fabsf(in->wheel_speed[1]) <= 0.3f;
+        const bool leg_rate_ok = !in->feedback_ok || (in->leg[0].valid && in->leg[1].valid &&
+                                                      fabsf(swing_rate_l) <= 0.2f &&
+                                                      fabsf(swing_rate_r) <= 0.2f);
         const bool stable = base_stable && leg_rate_ok;
         s->prev_swing_torque[0] = s->prev_swing_torque[1] = 0.0f;
         if (!stable)
@@ -1277,7 +1255,7 @@ static bool SelfRight_Step(SelfRightState *s, const SelfRightInput *in, float to
         {
             const float offset = i == 0U ? lead : -lead;
             s->rate_ref[i] = s->direction * wheelleg_clamp(
-                2.5f - 5.0f * offset, 0.0f, 2.5f);
+                                                2.5f - 5.0f * offset, 0.0f, 2.5f);
         }
     }
 
@@ -1304,7 +1282,8 @@ static bool SelfRight_Step(SelfRightState *s, const SelfRightInput *in, float to
 
     /* 腿长参考（对应参考 Chassis_StartBalance_Target + Chassis_Reference_Ramp_Legs）。 */
     const float leg_base_target = (s->stage == SR_SYNC || s->stage == SR_TURN_OVER)
-        ? 0.32f : 0.15f;
+                                      ? 0.32f
+                                      : 0.15f;
     if (!s->leg_ref_initialized)
     {
         for (unsigned side = 0; side < 2; ++side)
@@ -1328,8 +1307,7 @@ static bool SelfRight_Step(SelfRightState *s, const SelfRightInput *in, float to
     /* 模型力计算（对应参考 Chassis_Ready_Control）。 */
     float F[2];
     for (unsigned i = 0; i < 2; ++i)
-        F[i] = 2400.0f * (s->leg_target[i] - in->leg[i].length)
-             - 100.0f * in->leg[i].length_rate;
+        F[i] = 2400.0f * (s->leg_target[i] - in->leg[i].length) - 100.0f * in->leg[i].length_rate;
 
     const float up_x = in->attitude_ok ? in->up_x : 0.0f;
     const float up_z = in->attitude_ok ? in->up_z : 0.0f;
@@ -1342,7 +1320,7 @@ static bool SelfRight_Step(SelfRightState *s, const SelfRightInput *in, float to
         if (s->stage == SR_RETRY)
         {
             const float tq = previous + wheelleg_clamp(0.0f - previous,
-                -150.0f * torque_dt, 150.0f * torque_dt);
+                                                       -150.0f * torque_dt, 150.0f * torque_dt);
             swing_torque[leg] = tq;
             s->prev_swing_torque[leg] = tq;
             continue;
@@ -1371,7 +1349,7 @@ static bool SelfRight_Step(SelfRightState *s, const SelfRightInput *in, float to
     {
         F[side] = wheelleg_clamp(F[side] + in->leg[side].gas_comp, -200.0f, 200.0f);
         swing_torque[side] = wheelleg_clamp(swing_torque[side],
-                                           -60.0f, 60.0f);
+                                            -60.0f, 60.0f);
         if (!isfinite(F[side]) || !isfinite(swing_torque[side]))
             return false;
     }

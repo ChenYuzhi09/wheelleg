@@ -78,7 +78,13 @@ volatile BSP_FDCAN_DiagType BSP_FDCAN_Diag[3];
 #define MOTOR_CAN_ERRORS (FDCAN_IT_BUS_OFF | FDCAN_IT_ERROR_WARNING | FDCAN_IT_ERROR_PASSIVE)
 #define HIP_EVENTS (MOTOR_CAN_ERRORS | FDCAN_IT_RX_FIFO0_NEW_MESSAGE | FDCAN_IT_RX_FIFO0_MESSAGE_LOST)
 #define WHEEL_EVENTS (MOTOR_CAN_ERRORS | FDCAN_IT_RX_FIFO1_NEW_MESSAGE | FDCAN_IT_RX_FIFO1_MESSAGE_LOST)
-enum { FAULT_BO = 1, FAULT_TX = 2, FAULT_SILENT = 4, FAULT_INIT = 8 };
+enum
+{
+  FAULT_BO = 1,
+  FAULT_TX = 2,
+  FAULT_SILENT = 4,
+  FAULT_INIT = 8
+};
 static volatile uint32_t bo_edges[3];
 static uint32_t handled_edges[3], pending[3], since_ms[3];
 
@@ -89,10 +95,13 @@ static FDCAN_HandleTypeDef *MotorCAN(unsigned i)
 
 void HAL_FDCAN_ErrorStatusCallback(FDCAN_HandleTypeDef *h, uint32_t events)
 {
-  if (h != &hfdcan2 && h != &hfdcan3) return;
+  if (h != &hfdcan2 && h != &hfdcan3)
+    return;
   const unsigned i = h == &hfdcan2 ? 1U : 2U;
-  if (events & FDCAN_IT_ERROR_WARNING) ++BSP_FDCAN_Diag[i].warning_edges;
-  if (events & FDCAN_IT_ERROR_PASSIVE) ++BSP_FDCAN_Diag[i].passive_edges;
+  if (events & FDCAN_IT_ERROR_WARNING)
+    ++BSP_FDCAN_Diag[i].warning_edges;
+  if (events & FDCAN_IT_ERROR_PASSIVE)
+    ++BSP_FDCAN_Diag[i].passive_edges;
   /* BO interrupt fires on both edges. Ignore the return to normal. */
   if ((events & FDCAN_IT_BUS_OFF) && (h->Instance->CCCR & FDCAN_CCCR_INIT))
     ++bo_edges[i];
@@ -144,7 +153,8 @@ uint32_t BSP_FDCAN_Service(void)
     const uint32_t edge = bo_edges[i];
     const uint32_t psr = h->Instance->PSR;
     /* Reading PSR can clear LEC. Keep the latest actual protocol error. */
-    if ((psr & 7U) > 0U && (psr & 7U) < 7U) d->last_error_code = psr & 7U;
+    if ((psr & 7U) > 0U && (psr & 7U) < 7U)
+      d->last_error_code = psr & 7U;
     const uint32_t init = h->Instance->CCCR & FDCAN_CCCR_INIT;
     if (d->phase == 0U)
     {
@@ -153,8 +163,10 @@ uint32_t BSP_FDCAN_Service(void)
         pending[i] |= FAULT_BO;
         ++d->bus_off_count;
       }
-      if (init) pending[i] |= FAULT_INIT;
-      if (!pending[i]) continue;
+      if (init)
+        pending[i] |= FAULT_INIT;
+      if (!pending[i])
+        continue;
       d->fault_ms = now;
       d->reason = pending[i];
       d->psr = psr;
@@ -171,7 +183,8 @@ uint32_t BSP_FDCAN_Service(void)
     }
     else if (d->phase == 1U)
     {
-      if (now - since_ms[i] < 100U) continue;
+      if (now - since_ms[i] < 100U)
+        continue;
       ++d->attempts;
       since_ms[i] = now;
       /* Stop enters INIT+CCE. Never restart with an outstanding command. */
@@ -244,9 +257,11 @@ void BSP_FDCAN_Init(void)
 
   HAL_FDCAN_ConfigGlobalFilter(&hfdcan2, FDCAN_REJECT, FDCAN_REJECT, FDCAN_FILTER_REMOTE, FDCAN_FILTER_REMOTE);
 
-  if (HAL_FDCAN_ActivateNotification(&hfdcan2, HIP_EVENTS, 0) != HAL_OK) pending[1] |= FAULT_INIT;
+  if (HAL_FDCAN_ActivateNotification(&hfdcan2, HIP_EVENTS, 0) != HAL_OK)
+    pending[1] |= FAULT_INIT;
 
-  if (HAL_FDCAN_Start(&hfdcan2) != HAL_OK) pending[1] |= FAULT_INIT;
+  if (HAL_FDCAN_Start(&hfdcan2) != HAL_OK)
+    pending[1] |= FAULT_INIT;
 
   FDCAN_FilterTypeDef FDCAN3_FilterConfig;
   FDCAN3_FilterConfig.IdType = FDCAN_STANDARD_ID;
@@ -260,14 +275,16 @@ void BSP_FDCAN_Init(void)
 
   HAL_FDCAN_ConfigGlobalFilter(&hfdcan3, FDCAN_REJECT, FDCAN_REJECT, FDCAN_FILTER_REMOTE, FDCAN_FILTER_REMOTE);
 
-  if (HAL_FDCAN_ActivateNotification(&hfdcan3, WHEEL_EVENTS, 0) != HAL_OK) pending[2] |= FAULT_INIT;
+  if (HAL_FDCAN_ActivateNotification(&hfdcan3, WHEEL_EVENTS, 0) != HAL_OK)
+    pending[2] |= FAULT_INIT;
 
   /* FDCAN3 runs Classic CAN at 1 Mbps for C620 wheels; TDC is FD-BRS only. */
   // HAL_FDCAN_EnableTxDelayCompensation(&hfdcan3); // ����FDCAN�ķ����ӳٲ���
 
   // HAL_FDCAN_ConfigTxDelayCompensation(&hfdcan3, 14, 14); // ���ò���ʱ�� ����2�Ͳ���3��ΪTimeSeg1��ֵ
 
-  if (HAL_FDCAN_Start(&hfdcan3) != HAL_OK) pending[2] |= FAULT_INIT;
+  if (HAL_FDCAN_Start(&hfdcan3) != HAL_OK)
+    pending[2] |= FAULT_INIT;
 }
 
 /**
@@ -278,12 +295,15 @@ void BSP_FDCAN_Init(void)
 void USER_FDCAN_AddMessageToTxFifoQ(FDCAN_TxFrame_TypeDef *FDCAN_TxFrame)
 {
   FDCAN_HandleTypeDef *h = FDCAN_TxFrame->hcan;
-  const unsigned i = h == &hfdcan2 ? 1U : h == &hfdcan3 ? 2U : 0U;
-  if (i && MotorCANBlocked(i)) return;
+  const unsigned i = h == &hfdcan2 ? 1U : h == &hfdcan3 ? 2U
+                                                        : 0U;
+  if (i && MotorCANBlocked(i))
+    return;
   if (HAL_FDCAN_AddMessageToTxFifoQ(h, &FDCAN_TxFrame->Header, FDCAN_TxFrame->Data) != HAL_OK && i)
   {
     ++BSP_FDCAN_Diag[i].tx_failures;
-    if (h->Instance->TXFQS & FDCAN_TXFQS_TFQF) ++BSP_FDCAN_Diag[i].tx_full;
+    if (h->Instance->TXFQS & FDCAN_TXFQS_TFQF)
+      ++BSP_FDCAN_Diag[i].tx_full;
     pending[i] |= FAULT_TX;
   }
 }
@@ -324,7 +344,7 @@ static void FDCAN3_RxFifo1RxHandler(uint32_t *Identifier, uint8_t *Data)
   DJI_Motor_Info_Update(Identifier, Data, &Wheel_Motor[1]);
   if (*Identifier == 0x211)
   {
-    SupperCap_Info.Power = (int16_t)((int16_t)Data[4] << 8 | (int16_t)Data[5]) / 100.f;
+    SupperCap_Info.Power = (int16_t)((int16_t)Data[2] << 8 | (int16_t)Data[3]) / 100.f;
     const uint32_t now = HAL_GetTick();
     bool fresh = true;
     for (unsigned i = 0; i < 2; ++i)

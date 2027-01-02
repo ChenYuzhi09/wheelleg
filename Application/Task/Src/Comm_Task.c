@@ -30,7 +30,8 @@ static void Comm_RecordStartTimeout(uint32_t hip_rx_start, uint32_t wheel_rx_sta
   {
     if (!Hip_Motor[i].Data.Initlized || now - Hip_Motor[i].Data.LastFeedbackMs >= MOTOR_FEEDBACK_TIMEOUT_MS)
       stale |= 1U << i;
-    if (Hip_Motor[i].Data.State >= 8U) fault |= 1U << i;
+    if (Hip_Motor[i].Data.State >= 8U)
+      fault |= 1U << i;
   }
   for (unsigned i = 0; i < 2; ++i)
   {
@@ -80,7 +81,8 @@ void Comm_Task(void const *argument)
       Comm_SetPolicyState(false, Chassis_Off);
       motor_state = COMM_MOTORS_OFF;
       rearm_required = true;
-      if (blocked & ~previous_blocked) BSP_FDCAN_CancelDrive();
+      if (blocked & ~previous_blocked)
+        BSP_FDCAN_CancelDrive();
       Comm_SendWheelCurrent(0, 0);
       if ((blocked & ~previous_blocked) || (restarted & CAN_HIP_MASK))
         Comm_SetHipEnable(Chassis_Off);
@@ -113,7 +115,7 @@ void Comm_Task(void const *argument)
     const bool torque_valid = drive_requested && !start_changed &&
                               Control_ReadLatestTorque(torque, &hip_kd);
     const bool waiting_for_feedback = motor_state == COMM_MOTORS_STARTING &&
-      xTaskGetTickCount() - hips_started < pdMS_TO_TICKS(MOTOR_START_TIMEOUT_MS);
+                                      xTaskGetTickCount() - hips_started < pdMS_TO_TICKS(MOTOR_START_TIMEOUT_MS);
     const bool sr_wait_still = Control_SelfRightActive() &&
                                Control_SelfRightStage() == SR_WAIT_STILL;
 
@@ -172,7 +174,8 @@ void Comm_Task(void const *argument)
       if (drive_requested && !start_changed && motor_state == COMM_MOTORS_STARTING)
         Comm_RecordStartTimeout(hip_rx_start, wheel_rx_start);
       motor_state = COMM_MOTORS_OFF;
-      if (drive_requested || !online) Policy_EmergencyStop();
+      if (drive_requested || !online)
+        Policy_EmergencyStop();
       rearm_required = requested_mode != Chassis_Off || !online;
       last_wake = xTaskGetTickCount();
     }
@@ -244,7 +247,8 @@ bool Comm_ReadPolicyState(Chassis_Mode_e *mode)
 {
   taskENTER_CRITICAL();
   const bool armed = comm_policy_armed;
-  if (mode != NULL) *mode = comm_active_mode;
+  if (mode != NULL)
+    *mode = comm_active_mode;
   taskEXIT_CRITICAL();
   return armed;
 }
@@ -328,7 +332,8 @@ static Chassis_Mode_e Comm_ReadRequestedMode(bool *online, bool *stable)
             HAL_GetTick() - remote_ctrl.switch_last_ms <= DT7_SWITCH_GAP_MS;
   taskEXIT_CRITICAL();
 
-  if (!*online) return Chassis_Off;
+  if (!*online)
+    return Chassis_Off;
   return Comm_SelectChassisMode(s0, s1);
 }
 
@@ -352,7 +357,8 @@ static bool Comm_SetHipEnable(Chassis_Mode_e target)
 
 static int16_t Comm_TorqueToC620(float torque_nm)
 {
-  if (!isfinite(torque_nm)) return 0;
+  if (!isfinite(torque_nm))
+    return 0;
   const float amps = torque_nm / M3508_OUTPUT_TORQUE_PER_AMP;
   return (int16_t)lroundf(wheelleg_clamp(amps, -20.0f, 20.0f) * C620_COMMANDS_PER_AMP);
 }
@@ -381,15 +387,30 @@ static void Comm_SendWheelCurrent(int16_t left, int16_t right)
 
 static void CAN_Send_Msg(const float torque[ACTION_DIM], float hip_kd, bool send_hips)
 {
-  if (BSP_FDCAN_Blocked()) return;
+  if (BSP_FDCAN_Blocked())
+    return;
   const float left_wheel_nm = torque[4] * Control_MotorSign[4];
   const float right_wheel_nm = torque[5] * Control_MotorSign[5];
   Comm_SendWheelCurrent(Comm_TorqueToC620(left_wheel_nm), Comm_TorqueToC620(right_wheel_nm));
 
-  if (!send_hips) return;
+  FDCAN3_TxFrame.Header.Identifier = 0x210;
+  SupperCap_Info.power_limit = 40;
+  FDCAN3_TxFrame.Data[0] = (uint8_t)(SupperCap_Info.power_limit >> 8);
+  FDCAN3_TxFrame.Data[1] = (uint8_t)SupperCap_Info.power_limit;
+  FDCAN3_TxFrame.Data[2] = 0;
+  FDCAN3_TxFrame.Data[3] = 1;
+  FDCAN3_TxFrame.Data[4] = 1U;
+  FDCAN3_TxFrame.Data[5] = 0U;
+  FDCAN3_TxFrame.Data[6] = 0U;
+  FDCAN3_TxFrame.Data[7] = 0U;
+  USER_FDCAN_AddMessageToTxFifoQ(&FDCAN3_TxFrame);
+
+  if (!send_hips)
+    return;
   for (size_t i = 0; i < sizeof Hip_Motor / sizeof Hip_Motor[0]; ++i)
   {
-    if (BSP_FDCAN_Blocked()) return;
+    if (BSP_FDCAN_Blocked())
+      return;
     const float hip_nm = torque[i] * Control_MotorSign[i];
     DM_Motor_CAN_TxMessage(&FDCAN2_TxFrame, &Hip_Motor[i], 0.0f, 0.0f, 0.0f, hip_kd, hip_nm);
   }
