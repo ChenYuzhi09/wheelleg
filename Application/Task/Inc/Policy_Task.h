@@ -57,7 +57,6 @@ typedef struct
     float action[6];
     float tail[7];
     float torque[6];
-    uint8_t jump_phase;
 } Policy_Info_Typedef;
 
 typedef struct
@@ -76,7 +75,7 @@ extern Policy_Info_Typedef Policy_Info;
 void Policy_Task(void const *argument);
 bool Policy_ReadLatestAction(float action[ACTION_DIM]);
 /* Atomically read an action and the flags belonging to the same policy tick. */
-bool Policy_ReadLatestControl(float action[ACTION_DIM], bool *jump_active, bool *recovering, bool *waiting);
+bool Policy_ReadLatestControl(float action[ACTION_DIM], bool *jump_active);
 bool Policy_IsJumpActive(void);
 bool Policy_RequestSwitch(const PolicyDefinition *policy);
 const PolicyDefinition *Policy_GetActive(void);
@@ -84,26 +83,6 @@ void Policy_EmergencyStop(void);
 bool Policy_ResetEmergency(void);
 PolicyState Policy_GetState(void);
 uint32_t Policy_GetGeneration(void);
-
-typedef struct
-{
-    float upright_s, crouch_s;
-} RecoveryGuard;
-
-static inline bool RecoveryGuard_Update(RecoveryGuard *g, bool supported, float gravity_z,
-                                        float left, float right, float rate, float dt)
-{
-    const float speed = fmaxf(fabsf(left), fabsf(right));
-    const bool quiet = supported && rate <= RECOVER_STABLE_ANGULAR_SPEED;
-    const bool upright = quiet && speed <= RECOVER_STABLE_SPEED &&
-                         -gravity_z >= cosf(RECOVER_STABLE_TILT_DEG * DegreesToRadians);
-    const bool crouch = quiet && speed <= POLICY_RECOVER_CROUCH_SPEED_MPS &&
-                        -gravity_z >= cosf(POLICY_RECOVER_CROUCH_TILT_DEG * DegreesToRadians);
-    g->upright_s = upright ? g->upright_s + dt : 0;
-    g->crouch_s = crouch ? g->crouch_s + dt : 0;
-    return g->upright_s + 1e-5f >= POLICY_RECOVER_UPRIGHT_S ||
-           g->crouch_s + 1e-5f >= POLICY_RECOVER_CROUCH_CONFIRM_S;
-}
 
 static inline float Recovery_CommandGain(float *remaining, float dt)
 {

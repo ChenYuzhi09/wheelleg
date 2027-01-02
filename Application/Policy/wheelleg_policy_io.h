@@ -4,7 +4,7 @@
 #include "policy_io.h"
 #include "wheelleg_chassis.h"
 
-#define ACTOR_DIM 35
+#define ACTOR_DIM RM_ACTOR_DIM
 
 /* One sensor/command snapshot. Arrays are borrowed for the synchronous step. */
 typedef struct {

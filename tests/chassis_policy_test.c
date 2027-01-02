@@ -12,14 +12,21 @@
 
 Remote_Info_Typedef remote_ctrl;
 INS_Info_Typedef INS_Info;
+static bool imu_ok = true;
+static unsigned calls_at_imu_fail;
+bool INS_ReadValid(float gyro[3], float gravity[3], float accel[3])
+{
+    memcpy(gyro, INS_Info.Gyro, sizeof INS_Info.Gyro);
+    memcpy(gravity, INS_Info.Gravity, sizeof INS_Info.Gravity);
+    memcpy(accel, INS_Info.Accel, sizeof INS_Info.Accel);
+    return imu_ok;
+}
 static bool armed;
 bool Comm_ReadPolicyState(Chassis_Mode_e *mode)
 {
     if (mode) *mode = Chassis_Follow;
     return armed;
 }
-bool Comm_IsPolicyArmed(void) { return armed; }
-Chassis_Mode_e Comm_GetActiveMode(void) { return armed ? Chassis_Follow : Chassis_Off; }
 bool Detect_IsFallen(void) { return false; }
 void Control_ReadDrivePlan(float *load, float *limit_mps, float *cut_loss)
 {
@@ -38,12 +45,6 @@ void Control_SelfRightRequest(void) {}
 void Control_SelfRightStop(void) {}
 bool Control_SelfRightActive(void) { return false; }
 SelfRightStage_e Control_SelfRightStage(void) { return SR_OFF; }
-bool Control_ReadRecoveryFeedback(float force[2], float *height)
-{
-    (void)force;
-    (void)height;
-    return false;
-}
 uint32_t policy_test_tick;
 static bool disarmed;
 bool Comm_CanResetPolicy(void) { return disarmed; }
@@ -149,6 +150,22 @@ void vTaskDelayUntil(TickType_t *wake, TickType_t period)
         break;
     case 9:
         assert(Policy_GetState() == POLICY_EMERGENCY && !Policy_ReadLatestAction(action));
+        calls_at_imu_fail = calls;
+        invalid_output = false;
+        imu_ok = false;
+        armed = false;
+        disarmed = true;
+        break;
+    case 10:
+        assert(Policy_GetState() == POLICY_EMERGENCY);
+        assert(Policy_ResetEmergency());
+        armed = true;
+        disarmed = false;
+        break;
+    case 11:
+        assert(Policy_GetState() == POLICY_STOP);
+        assert(!Policy_ReadLatestAction(action));
+        assert(calls == calls_at_imu_fail); /* IMU invalid blocks inference and self-right start */
         exit(EXIT_SUCCESS);
     default:
         abort();

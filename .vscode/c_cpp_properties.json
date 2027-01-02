@@ -2,8 +2,53 @@
     "configurations": [
         {
             "name": "STM32",
+            "compilerPath": "C:/Users/20504/AppData/Local/stm32cube/bundles/gnu-tools-for-stm32/14.3.1+st.2/bin/arm-none-eabi-gcc.exe",
             "compileCommands": "${workspaceFolder}/build/Debug/compile_commands.json",
-            "intelliSenseMode": "windows-msvc-x64"
+            "intelliSenseMode": "windows-gcc-arm",
+            "cStandard": "gnu11",
+            "cppStandard": "gnu++17",
+            "includePath": [
+                "${workspaceFolder}/Application/Policy",
+                "${workspaceFolder}/onnx",
+                "${workspaceFolder}/Application/Task/Inc",
+                "${workspaceFolder}/Bsp/Inc",
+                "${workspaceFolder}/Components/Device/Inc",
+                "${workspaceFolder}/Components/Controller/Inc",
+                "${workspaceFolder}/Components/Algorithm/Inc",
+                "${workspaceFolder}/SystemView/Config",
+                "${workspaceFolder}/SystemView/SEGGER",
+                "${workspaceFolder}/SystemView/SEGGER/Syscalls",
+                "${workspaceFolder}/SystemView/Sample/FreeRTOSV10",
+                "${workspaceFolder}/SystemView/Sample/FreeRTOSV10/Patch",
+                "${workspaceFolder}/Core/Inc",
+                "${workspaceFolder}/USB_DEVICE/App",
+                "${workspaceFolder}/USB_DEVICE/Target",
+                "${workspaceFolder}/Middlewares/ST/AI/Inc",
+                "${workspaceFolder}/X-CUBE-AI/App",
+                "${workspaceFolder}/Drivers/STM32H7xx_HAL_Driver/Inc",
+                "${workspaceFolder}/Drivers/STM32H7xx_HAL_Driver/Inc/Legacy",
+                "${workspaceFolder}/Middlewares/Third_Party/FreeRTOS/Source/include",
+                "${workspaceFolder}/Middlewares/Third_Party/FreeRTOS/Source/CMSIS_RTOS",
+                "${workspaceFolder}/Middlewares/Third_Party/FreeRTOS/Source/portable/GCC/ARM_CM4F",
+                "${workspaceFolder}/Middlewares/ST/STM32_USB_Device_Library/Core/Inc",
+                "${workspaceFolder}/Middlewares/ST/STM32_USB_Device_Library/Class/CDC/Inc",
+                "${workspaceFolder}/Drivers/CMSIS/Device/ST/STM32H7xx/Include",
+                "${workspaceFolder}/Drivers/CMSIS/Include",
+                "${workspaceFolder}/Middlewares/ST/ARM/DSP/Inc",
+                "${workspaceFolder}/X-CUBE-AI",
+                "${workspaceFolder}/build/Debug/X-CUBE-AI/bindings/rl_policy"
+            ],
+            "defines": [
+                "ARM_MATH_CHECK",
+                "ARM_MATH_CM7",
+                "CUBE_AI_DEFAULT_MODEL=rl_policy_model",
+                "CUBE_AI_ENABLED=1",
+                "DEBUG",
+                "STM32H723xx",
+                "USE_HAL_DRIVER",
+                "__FPU_PRESENT=1U",
+                "CUBE_AI_MODEL_DESCRIPTOR=rl_policy_model"
+            ]
         }
     ],
     "version": 4

@@ -197,8 +197,8 @@
  * Wheels: verified from real-vehicle obs_data.csv, left wheel forward (+X) is -1.0f
  *   and right wheel forward (+X) is +1.0f. Keep RX (Control_Task) and TX (Comm_Task)
  *   using this same sign table so wheel velocity control stays negative feedback.
- * Zero offsets default to 0.0f because the DM8009 zero matches the URDF
- * initial (q=0) leg posture (standing reads hip_default_position_rad).
+ * Current front hip zero offsets are -0.050 rad each (rear hips 0.0f); keep RX, PD
+ * and TX on the same calibrated table.
  * Bench check (motors disabled):
  *   - Spin both wheels forward => joint_vel[4] > 0 and joint_vel[5] > 0.
  *   - Hold nominal standing => joint_pos[0..3] ~= {-1.8286, -0.9852, -0.9852, -1.8286}. */
@@ -206,27 +206,11 @@
 #define HW_HIP_ZERO_OFFSET_RAD_INIT {-0.050f, -0.050f, 0.0f, 0.0f}
 
 /* DM8009 电机端 MIT 模式本地阻尼系数（范围 [0, 5] N*m*s/rad，零 CAN 延迟）。
- *   - 平时站立/行走/小陀螺/恢复使用 HIP_MIT_LOCAL_KD（1.0），抑制伸腿/变高度时的 14~15 Hz 横滚抖动；
- *   - 跳跃/恢复执行期间切为 HIP_MIT_JUMP_LOCAL_KD（0.0），
+ *   - 平时站立/行走/小陀螺使用 HIP_MIT_LOCAL_KD（1.0），抑制伸腿/变高度时的 14~15 Hz 横滚抖动；
+ *   - 跳跃执行期间切为 HIP_MIT_JUMP_LOCAL_KD（0.0），
  *     关闭电机端附加本地阻尼（软件端切为软 PD：HIP_SOFT_KP=25.0, HIP_SOFT_KD=2.0, HIP_SOFT_PEAK_TORQUE_NM=35.0），
  *     避免双重阻尼叠加。 */
-/* Recover only. Match the actuator and history envelope in the Recover recipe. */
-#define RECOVER_STABLE_SECONDS 5.0f
-#define RECOVER_STABLE_TILT_DEG 12.0f
-#define RECOVER_STABLE_HEIGHT_ERROR 0.04f
-#define RECOVER_STABLE_SPEED 0.15f
-#define RECOVER_STABLE_ANGULAR_SPEED 0.4f
-#define RECOVER_HIP_ACTION 8.0f
-#define RECOVER_WHEEL_ACTION 6.0f
-#define RECOVER_HIP_TORQUE 35.0f
-#define RECOVER_BRAKE_RAD_S PI
-#define RECOVER_SPEED_GAIN 10.0f
-#define RECOVER_SPEED_RAD_S (3.0f * PI)
-#define RECOVER_RAMP_S 0.12f
-#define RECOVER_UNLOAD_QUIET_S 1.0f
-#define RECOVER_TIMEOUT_S 7.0f
-#define HIP_RECOVER_BLEND_S 0.10f
-#define HIP_RECOVER_SLEW_NM_S 600.0f
+/* Local MIT damping and Normal/Jump handover constants. */
 #define HIP_MIT_LOCAL_KD 1.0f
 #define HIP_MIT_JUMP_LOCAL_KD 0.0f
 
@@ -242,8 +226,8 @@
 #define POLICY_GYRO_YAW_RATE_RAD_S 9.0f
 #define POLICY_GYRO_VIRTUAL_YAW_RATE_RAD_S PI /* 小陀螺虚拟视角（ch0）最大转向角速度 [rad/s] */
 #define POLICY_HEIGHT_MIN_M 0.15f             /* Matches BaseTaskCfg.height_range min */
-#define POLICY_HEIGHT_MAX_M 0.38f             /* Matches BaseTaskCfg.height_range max */
-#define POLICY_HEIGHT_DEFAULT_M 0.20f         /* Matches BaseTaskCfg.default_height (0.20 m) */
+#define POLICY_HEIGHT_MAX_M 0.38f             /* 实车覆盖：模型 height_range 上限为 0.40 m，保留原安全上限 */
+#define POLICY_HEIGHT_DEFAULT_M 0.20f         /* 实车覆盖：模型 default_height 为 0.22 m，保留原站姿 */
 #define POLICY_HEIGHT_STEP_M 0.01f            /* Max height delta per 20 ms tick (0.50 m/s) */
 
 /* 前后跨障允许瞬态大倾角。严重倾倒、侧倒独立计时，不受运动模式影响。 */
@@ -253,11 +237,7 @@
 #define POLICY_FALL_SEVERE_S 0.08f
 #define POLICY_FALL_LATERAL_S 0.16f
 #define POLICY_FALL_CLEAR_DEG 35.0f
-#define POLICY_RECOVER_UPRIGHT_S 0.20f
 #define POLICY_RECOVER_RAMP_S 0.10f
-#define POLICY_RECOVER_CROUCH_TILT_DEG 35.0f
-#define POLICY_RECOVER_CROUCH_SPEED_MPS 0.20f
-#define POLICY_RECOVER_CROUCH_CONFIRM_S 2.0f
 
 /* 跳跃模式（Chassis_Jump）参数，对齐仿真 robot_v2.1（extend_then_tuck / rb21_sim2real_500mm），传感器接触确认使用实车估计：
  *   - 空闲行走阶段以固定起跳高度 0.22 m 运行 normal_tail；

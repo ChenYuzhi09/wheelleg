@@ -344,19 +344,19 @@ static void FDCAN3_RxFifo1RxHandler(uint32_t *Identifier, uint8_t *Data)
   DJI_Motor_Info_Update(Identifier, Data, &Wheel_Motor[1]);
   if (*Identifier == 0x211)
   {
-    SupperCap_Info.Power = (int16_t)((int16_t)Data[2] << 8 | (int16_t)Data[3]) / 100.f;
+    SuperCap_Info.Power = (int16_t)((int16_t)Data[2] << 8 | (int16_t)Data[3]) / 100.f;
     const uint32_t now = HAL_GetTick();
     bool fresh = true;
     for (unsigned i = 0; i < 2; ++i)
     {
-      SupperCap_Info.current_raw[i] = Wheel_Motor[i].Data.Current;
-      SupperCap_Info.wheel_rpm[i] = Wheel_Motor[i].Data.Velocity;
+      SuperCap_Info.current_raw[i] = Wheel_Motor[i].Data.Current;
+      SuperCap_Info.wheel_rpm[i] = Wheel_Motor[i].Data.Velocity;
       fresh = fresh && Wheel_Motor[i].Data.Initlized &&
               now - Wheel_Motor[i].Data.LastFeedbackMs <= POWER_METER_MAX_AGE_MS;
     }
-    SupperCap_Info.wheels_fresh = fresh;
-    SupperCap_Info.received_ms = now;
-    ++SupperCap_Info.sequence;
+    SuperCap_Info.wheels_fresh = fresh;
+    SuperCap_Info.received_ms = now;
+    ++SuperCap_Info.sequence;
   }
 }
 

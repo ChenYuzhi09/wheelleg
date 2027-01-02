@@ -22,20 +22,6 @@ int main(void)
     check_fall(90, 0, 40);
     check_fall(180, 0, 40);
     check_fall(55, .82f, 80);
-    RecoveryGuard g = {0};
-    for (int i=0; i<9; ++i)
-        assert(!RecoveryGuard_Update(&g,true,-1,0,0,0,.02f));
-    assert(!RecoveryGuard_Update(&g,false,-1,0,0,0,.02f));
-    for (int i=0; i<110; ++i) {
-        assert(!RecoveryGuard_Update(&g,true,-1,1,-1,0,.02f));
-        assert(!RecoveryGuard_Update(&g,true,-1,0,0,.5f,.02f));
-        assert(!RecoveryGuard_Update(&g,true,-.7f,0,0,0,.02f));
-    }
-    for (int i=1; i<=10; ++i)
-        assert(RecoveryGuard_Update(&g,true,-1,0,0,0,.02f) == (i==10));
-    g=(RecoveryGuard){0};
-    for (int i=1; i<=100; ++i)
-        assert(RecoveryGuard_Update(&g,true,-.9f,0,0,0,.02f) == (i==100));
     float ramp=POLICY_RECOVER_RAMP_S;
     for(int i=1; i<=5; ++i)
         assert(fabsf(Recovery_CommandGain(&ramp,.02f)-i*.2f)<1e-5f);

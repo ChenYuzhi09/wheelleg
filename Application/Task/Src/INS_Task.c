@@ -75,6 +75,8 @@ PID_Info_TypeDef TempCtrl_PID;
 
 static uint32_t ins_last_cyccnt;
 static bool ins_dwt_ready;
+static uint32_t ins_last_valid_ms;
+static bool ins_has_valid_sample;
 
 #if IMU_Calibration_ENABLE
 #define INS_CALIB_TEMP_TOL_C 0.25f
@@ -253,6 +255,11 @@ void INS_Task(void const *argument)
       INS_Info.Yaw_TolAngle = body_yaw_deg + INS_Info.YawRoundCount * 360.0f;
     }
     memcpy(INS_Info.Angle, Quaternion_Info.EulerAngle, sizeof(INS_Info.Angle));
+    if (gravity_valid && BMI088_Info.Gyro_Valid)
+    {
+      ins_last_valid_ms = HAL_GetTick();
+      ins_has_valid_sample = true;
+    }
     taskEXIT_CRITICAL();
 
     /* 每 5 ms（200 Hz）执行一次 BMI088 恒温控制（目标 IMU_TEMP_TARGET_C）。 */
@@ -264,6 +271,27 @@ void INS_Task(void const *argument)
     vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(INS_PERIOD_MS));
   }
   /* USER CODE END INS_Task */
+}
+
+bool INS_ReadValid(float gyro[3], float gravity[3], float accel[3])
+{
+  uint32_t last_valid_ms;
+  bool has_sample;
+  taskENTER_CRITICAL();
+  last_valid_ms = ins_last_valid_ms;
+  has_sample = ins_has_valid_sample;
+  memcpy(gyro, INS_Info.Gyro, sizeof(INS_Info.Gyro));
+  memcpy(gravity, INS_Info.Gravity, sizeof(INS_Info.Gravity));
+  memcpy(accel, INS_Info.Accel, sizeof(INS_Info.Accel));
+  const uint32_t now_ms = HAL_GetTick();
+  taskEXIT_CRITICAL();
+
+  const float gravity_sq = gravity[0] * gravity[0] + gravity[1] * gravity[1] + gravity[2] * gravity[2];
+  return has_sample && (uint32_t)(now_ms - last_valid_ms) <= 10U &&
+         isfinite(gyro[0]) && isfinite(gyro[1]) && isfinite(gyro[2]) &&
+         isfinite(gravity[0]) && isfinite(gravity[1]) && isfinite(gravity[2]) &&
+         isfinite(accel[0]) && isfinite(accel[1]) && isfinite(accel[2]) &&
+         isfinite(gravity_sq) && gravity_sq > 0.5f && gravity_sq < 1.5f;
 }
 
 static bool INS_ComputeGravity(const float quat[4], float gravity_out[3])

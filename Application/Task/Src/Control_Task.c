@@ -25,10 +25,31 @@
 #include "power_control.h"
 #include "referee_system.h"
 
+/* ===================== 内部函数声明 ===================== */
+
+static void Control_ApplyPowerLimit(float torque[ACTION_DIM], const float velocity[ACTION_DIM],
+                                    uint32_t *last_meter_sequence, float *demand_out,
+                                    float *drive_limit_out);
+static bool Control_SelfRightCycle(bool armed, uint32_t generation, bool joint_fb_ok,
+                                   const float velocity[ACTION_DIM],
+                                   float torque[ACTION_DIM], HipHandover *handover);
+static void Control_SupportForce_Init(void);
+static void Control_SupportForce_Update(void);
+static SelfRightResult_e SelfRight_Step(SelfRightState *s, const SelfRightInput *in, float torque[ACTION_DIM]);
+static void sr_enter(SelfRightState *s, SelfRightStage_e stage, uint32_t now_ms);
+static void sr_plan_turn(SelfRightState *s, float pitch, uint32_t now_ms);
+static void sr_position_legs(SelfRightState *s, const SelfRightInput *in);
+static float sr_rate_torque(SelfRightState *s, unsigned side, float dt, float psi, float psi_dot);
+static float sr_wrap_pi(float angle);
+static float Support_GasSpringCompensation(const SupportVirtualLeg_t *leg);
+static uint8_t Support_SolveVirtualLeg(SupportVirtualLeg_t *leg,
+                                       float alpha1_front, float alpha2_rear,
+                                       float alpha1_dot, float alpha2_dot);
+
 /* Hardware-to-MuJoCo (+Y left axis, URDF q=0) alignment tables configured in Config.h. */
 const float Control_MotorSign[ACTION_DIM] = HW_MOTOR_SIGN_INIT;
-const float Control_HipZeroOffsetRad[4] = HW_HIP_ZERO_OFFSET_RAD_INIT;
 
+const float Control_HipZeroOffsetRad[4] = HW_HIP_ZERO_OFFSET_RAD_INIT;
 static bool control_torque_valid;
 static float control_hip_kd;
 static TickType_t control_torque_tick;
@@ -36,86 +57,27 @@ static uint32_t control_generation;
 static SupportForceHistory_t support_history;
 static PowerCtrl_TypeDef wheel_power_ctrl;
 
-/* ===================== 脚本化翻倒自救（READY_RETRACT 由 Normal 策略替代） =====================
- * 移植自 rmcod2027_-infantry_-balance 提交 46637e2（翻倒自救1.1，堵转会自行重启）的
- * Chassis_Recovery_Update + READY_IDLE/WAIT_GRAVITY/SYNC/TURN_OVER/SWING/RETRY。
- * 参数数值已直接内联（与参考工程 Chassis_Control_Internal.h 对应；SWING 目标摆腿角速度幅值为 PI rad/s）。 */
+/* ===================== 脚本化翻倒自救共享状态与内部接口 =====================
+ * 移植自 rmcod2027_-infantry_-balance 提交 46637e2（翻倒自救 1.1）。 */
 
-typedef struct
-{
-    float psi, psi_dot;        /* leg->Psi、相对机体的 leg->Psi_Dot */
-    float length, length_rate; /* leg->L0、leg->L0_dot */
-    float j[2][2];             /* J 第一列前髋 alpha1，第二列后髋 alpha2 */
-    float gas_comp;            /* Support_GasSpringCompensation 输出 [N] */
-    uint8_t valid;
-} SelfRightLegInput;
-
-typedef struct
-{
-    uint32_t now_ms;
-    float dt_s;
-    bool feedback_ok; /* 六电机反馈新鲜无故障且双腿五连杆解算有效 */
-    float accel[3];   /* INS_Info.Accel 比力 [m/s^2]，静止正立沿 +z */
-    float up_x, up_z; /* 世界向上方向在机体系 x/z 分量（= -INS_Info.Gravity[0]/[2]） */
-    bool attitude_ok;
-    float gyro[3];            /* INS_Info.Gyro [rad/s]，FLU */
-    float wheel_speed[2];     /* 左右轮线速度 [m/s]（仅取绝对值） */
-    SelfRightLegInput leg[2]; /* [0]=左腿（alpha1=position[0], alpha2=position[1]），[1]=右腿（position[3]/[2]） */
-} SelfRightInput;
-
-typedef struct
-{
-    SelfRightStage_e stage;
-    float accel[3];
-    uint32_t started_ms;
-    bool started_ms_valid;
-    uint32_t still_since_ms;
-    bool still_tracking;
-    uint32_t confirm_begin_ms;
-    uint32_t confirm_since_ms;
-    bool confirm_tracking;
-
-    float direction;
-    float sync_psi;
-    float rate_ref[2];
-    float planned_rate[2];
-    float planned_accel[2];
-    uint8_t holding[2];
-    float hold_psi[2];
-    uint8_t settling;
-    uint32_t settled_since_ms;
-    uint8_t refall_tracking;
-    uint32_t refall_since_ms;
-    uint8_t sync_stall_settling;
-    uint8_t derivative_valid;
-    float error_derivative[2];
-    float previous_error[2];
-    uint32_t last_motion_ms[2];
-    uint8_t retry_count;
-    uint32_t retry_since_ms;
-
-    float leg_target[2];
-    uint8_t leg_ref_initialized;
-    float prev_swing_torque[2];
-} SelfRightState;
-
-/* 以下三个标志/状态跨任务共享，统一在临界区内读写；
- * self_right 结构体的清零与推进只在 Control_Task 上下文执行。 */
+/* self_right_run / self_right_start_pending 在临界区内读写；
+ * self_right 状态机结构只在 Control_Task 上下文推进。 */
 static SelfRightState self_right;
+
 static bool self_right_run;
 static bool self_right_start_pending;
 
-static void SelfRight_StartReset(SelfRightState *s);
-static bool SelfRight_Step(SelfRightState *s, const SelfRightInput *in, float torque[ACTION_DIM]);
-static float sr_gas_spring_comp(unsigned side, const SupportVirtualLeg_t *leg);
-
-/* Self-right five-bar state and 2 ms cadence (reference CHASSIS_CONTROL_PERIOD_MS = 2 ms).
- * Solved ONLY from reference joint_angle/joint_speed conventions (raw Hip_Motor axes),
- * independent of support_history which uses RL MuJoCo zero offsets. */
+/* 自救五连杆解算与 VMC 保持力矩缓存（参考 2 ms 节拍，使用原始 Hip_Motor 坐标系）。 */
 static SupportVirtualLeg_t sr_legs[2];
+
 static uint32_t sr_last_step_ms;
 static bool sr_step_has_run;
 static float sr_hold_torque[ACTION_DIM];
+
+volatile SuperCap_Info_Typedef SuperCap_Info;
+Control_SupportForce_Typedef Control_SupportForce;
+
+/* ===================== 对外接口实现 ===================== */
 
 void Control_SelfRightRequest(void)
 {
@@ -157,16 +119,6 @@ void Control_ReadDrivePlan(float *load, float *limit_mps, float *cut_loss)
     *cut_loss = wheel_power_ctrl.cut_loss;
     taskEXIT_CRITICAL();
 }
-volatile SupperCap_Info_Typedef SupperCap_Info;
-
-Control_SupportForce_Typedef Control_SupportForce;
-
-static void Control_SupportForce_Init(void);
-static void Control_SupportForce_Update(void);
-static float Support_GasSpringCompensation(const SupportVirtualLeg_t *leg);
-static uint8_t Support_SolveVirtualLeg(SupportVirtualLeg_t *leg,
-                                       float alpha1_front, float alpha2_rear,
-                                       float alpha1_dot, float alpha2_dot);
 
 void Control_Task(void const *argument)
 {
@@ -179,7 +131,6 @@ void Control_Task(void const *argument)
     HipHandover handover = {0};
     uint32_t follow_started_ms = 0;
     bool follow_start = false;
-    RecoveryMotion motion = {0};
     float position[ACTION_DIM];
     float velocity[ACTION_DIM];
     /* 离线台架沿用 50 W / 60 J，不覆盖真实裁判数据。 */
@@ -194,7 +145,8 @@ void Control_Task(void const *argument)
         taskENTER_CRITICAL();
         if (self_right_start_pending && !self_right_run)
         {
-            SelfRight_StartReset(&self_right);
+            memset(&self_right, 0, sizeof self_right);
+            self_right.stage = SR_WAIT_STILL;
             memset(sr_legs, 0, sizeof sr_legs);
             memset(sr_hold_torque, 0, sizeof sr_hold_torque);
             sr_last_step_ms = 0U;
@@ -211,12 +163,11 @@ void Control_Task(void const *argument)
         bool jump_active = false;
         /* Only compute closed-loop torques while Comm_Task has armed the chassis
          * and both policy actions and all 6 motor feedbacks are fresh and fault-free. */
-        bool recovering = false, waiting = false;
         Chassis_Mode_e mode;
         const uint32_t generation = Policy_GetGeneration();
         const bool armed = Comm_ReadPolicyState(&mode);
         const bool joint_fb_ok = Control_ReadJointFeedback(position, velocity);
-        bool valid = armed && Policy_ReadLatestControl(action, &jump_active, &recovering, &waiting) &&
+        bool valid = armed && Policy_ReadLatestControl(action, &jump_active) &&
                      joint_fb_ok;
         const TickType_t now = xTaskGetTickCount();
         const float dt = (float)(now - previous_tick) / (float)configTICK_RATE_HZ;
@@ -225,180 +176,15 @@ void Control_Task(void const *argument)
 
         if (sr_tick)
         {
-            /* 自救期间禁用动作/运动看门狗，轮力矩始终为 0，髋部 MIT kp=0、kd=0（同参考 CAN 下发）。 */
-            motion = (RecoveryMotion){0};
-            recovering = true;
             jump_active = false;
-            waiting = false;
-
-            float ins_accel[3], ins_gravity[3], ins_gyro[3];
-            float raw_pos[4], raw_vel[4];
-            bool all_hips_enabled = true;
-            taskENTER_CRITICAL();
-            memcpy(ins_accel, INS_Info.Accel, sizeof ins_accel);
-            memcpy(ins_gravity, INS_Info.Gravity, sizeof ins_gravity);
-            memcpy(ins_gyro, INS_Info.Gyro, sizeof ins_gyro);
-            for (unsigned i = 0; i < 4U; ++i)
-            {
-                raw_pos[i] = Hip_Motor[i].Data.Position;
-                raw_vel[i] = Hip_Motor[i].Data.Velocity;
-                if (Hip_Motor[i].Data.State != 1U)
-                    all_hips_enabled = false;
-            }
-            taskEXIT_CRITICAL();
-
-            /* 按参考 Balance_Input.c 原公式构造模型关节角与角速度。
-             * 物理对应（按 CAN ID 核对）：DM[0]=0x02=Hip_Motor[0] 左小腿(alpha1)，
-             * DM[1]=0x01=Hip_Motor[1] 左大腿(alpha2)，DM[3]=0x03=Hip_Motor[3] 右小腿(alpha1)，
-             * DM[2]=0x04=Hip_Motor[2] 右大腿(alpha2)。 */
-            float ja[4], js[4];
-            ja[0] = raw_pos[0] + 2.28543f;
-            ja[1] = raw_pos[1] + PI + 0.43791f;
-            ja[2] = -(raw_pos[3] - 2.28543f);
-            ja[3] = -(raw_pos[2] - 0.43791f) + PI;
-            js[0] = raw_vel[0];
-            js[1] = raw_vel[1];
-            js[2] = -raw_vel[3];
-            js[3] = -raw_vel[2];
-
-            const uint32_t now_ms = HAL_GetTick();
-            const uint32_t elapsed_ms = now_ms - sr_last_step_ms;
-            const bool do_step = !sr_step_has_run || elapsed_ms >= 2U;
-            float torque_cmd[ACTION_DIM];
-            memcpy(torque_cmd, sr_hold_torque, sizeof torque_cmd);
-            bool sr_ok = true;
-
-            if (do_step)
-            {
-                const float sr_dt = sr_step_has_run ? (float)elapsed_ms * 0.001f
-                                                    : (float)2U * 0.001f;
-                /* 与参考 500 Hz 相同节拍更新五连杆与 0.15 滤波 */
-                Support_SolveVirtualLeg(&sr_legs[0], ja[0], ja[1], js[0], js[1]);
-                Support_SolveVirtualLeg(&sr_legs[1], ja[2], ja[3], js[2], js[3]);
-
-                SelfRightInput in;
-                memset(&in, 0, sizeof in);
-                in.now_ms = now_ms;
-                in.dt_s = sr_dt;
-                memcpy(in.gyro, ins_gyro, sizeof in.gyro);
-                memcpy(in.accel, ins_accel, sizeof in.accel);
-                in.up_x = -ins_gravity[0];
-                in.up_z = -ins_gravity[2];
-                const float g_sq = ins_gravity[0] * ins_gravity[0] +
-                                   ins_gravity[1] * ins_gravity[1] +
-                                   ins_gravity[2] * ins_gravity[2];
-                in.attitude_ok = isfinite(g_sq) && g_sq > 0.5f && g_sq < 1.5f &&
-                                 isfinite(in.up_x) && isfinite(in.up_z);
-                in.wheel_speed[0] = velocity[4] * WHEEL_RADIUS_M;
-                in.wheel_speed[1] = velocity[5] * WHEEL_RADIUS_M;
-
-                for (unsigned side = 0; side < 2U; ++side)
-                {
-                    const SupportVirtualLeg_t *leg = &sr_legs[side];
-                    SelfRightLegInput *dst = &in.leg[side];
-                    dst->psi = leg->Psi;
-                    dst->psi_dot = leg->Psi_Dot;
-                    dst->length = leg->L0;
-                    dst->length_rate = leg->L0_dot;
-                    for (unsigned r = 0; r < 2U; ++r)
-                        for (unsigned c = 0; c < 2U; ++c)
-                            dst->j[r][c] = leg->J[r][c];
-                    dst->valid = (leg->valid != 0U && joint_fb_ok) ? 1U : 0U;
-                    dst->gas_comp = sr_gas_spring_comp(side, leg);
-                }
-                /* SR_CONFIRM 起要求四髋真实处于使能态(State==1)，失能期间的离线反馈在 WAIT_STILL 单独放行。 */
-                in.feedback_ok = joint_fb_ok && all_hips_enabled && in.leg[0].valid && in.leg[1].valid;
-
-                sr_ok = SelfRight_Step(&self_right, &in, torque_cmd);
-                if (sr_ok)
-                    memcpy(sr_hold_torque, torque_cmd, sizeof sr_hold_torque);
-                sr_last_step_ms = now_ms;
-                sr_step_has_run = true;
-            }
-            if (sr_ok)
-                memcpy(torque, torque_cmd, sizeof torque);
-            if (!sr_ok)
-            {
-                taskENTER_CRITICAL();
-                self_right_run = false;
-                self_right_start_pending = false;
-                taskEXIT_CRITICAL();
-                self_right.stage = SR_OFF;
-                Policy_EmergencyStop();
-                valid = false;
-            }
-            else if (!armed || Policy_GetState() != POLICY_RUNNING || generation != Policy_GetGeneration())
-            {
-                taskENTER_CRITICAL();
-                self_right_run = false;
-                self_right_start_pending = false;
-                taskEXIT_CRITICAL();
-                self_right.stage = SR_OFF;
-                valid = false;
-            }
-            else
-            {
-                valid = true;
-                /* 让 HipHandover 以本拍脚本力矩为起点，交接到 Normal 策略时平滑过渡。 */
-                handover.initialized = true;
-                handover.recovering = false;
-                handover.kd = 0.0f;
-                handover.blend = 0.0f;
-                memcpy(handover.torque, torque, 4U * sizeof(float));
-            }
+            valid = Control_SelfRightCycle(armed, generation, joint_fb_ok, velocity, torque, &handover);
         }
         else
         {
-            if (!armed || (valid && !recovering && !motion.stopped) || (valid && recovering && waiting))
-                motion = (RecoveryMotion){0};
-            if (valid && recovering && !waiting)
+            if (valid)
             {
-                float gyro[3];
-                taskENTER_CRITICAL();
-                memcpy(gyro, INS_Info.Gyro, sizeof gyro);
-                taskEXIT_CRITICAL();
-                if (dt >= CONTROL_TORQUE_TIMEOUT_MS * .001f)
-                    motion.stopped = true;
-                valid = RecoveryMotion_Update(&motion, position, velocity, gyro, dt);
-            }
-            valid = valid && !motion.stopped;
-            if (valid && !waiting)
-            {
-                Wheelleg_MotorTorqueMode(torque, action, position, velocity, jump_active || recovering);
-                /* 双轮功率控制（仅约束轮电机 torque[4..5]，不干预髋关节 torque[0..3]）。 */
-                taskENTER_CRITICAL();
-                const float ref_limit_w = Referee_System_Info.robot_status.chassis_power_limit;
-                const float buf_energy_j = Referee_System_Info.power_heat_data.buffer_energy;
-                const SupperCap_Info_Typedef meter = SupperCap_Info;
-                taskEXIT_CRITICAL();
-
-                const bool meter_ok = meter.wheels_fresh &&
-                                      HAL_GetTick() - meter.received_ms <= POWER_METER_MAX_AGE_MS && isfinite(meter.Power);
-                if (meter.sequence != last_meter_sequence)
-                {
-                    last_meter_sequence = meter.sequence;
-                    if (meter_ok)
-                    {
-                        /* 同一物理轴下电流和速度的符号一致，不需要策略坐标变换。 */
-                        float tau[2], omega[2];
-                        for (unsigned i = 0; i < 2; ++i)
-                        {
-                            tau[i] = meter.current_raw[i] * (M3508_OUTPUT_TORQUE_PER_AMP / C620_COMMANDS_PER_AMP);
-                            omega[i] = meter.wheel_rpm[i] * RPM_TO_RAD;
-                        }
-                        PowerCtrl_Observe(&wheel_power_ctrl, tau, omega, meter.Power, POWER_METER_WHEELS_ONLY);
-                    }
-                }
-                SupperCap_Info.Buffer_Energy = ref_limit_w > 0 ? buf_energy_j : 60.0f;
-                PowerCtrl_Limit(&wheel_power_ctrl, &torque[4], &velocity[4],
-                                ref_limit_w > 0 ? ref_limit_w : 60.0f,
-                                SupperCap_Info.Buffer_Energy);
-                /* 限幅前需求和新鲜的双轮电功率取较大值，掉线后只使用模型。
-                 * 前端预算随 RLS 和缓冲能量变化，不向后端传递降额后的功率。 */
-                const float raw = wheel_power_ctrl.est_power_raw_w;
-                const float power = (meter_ok && POWER_METER_WHEELS_ONLY) ? fmaxf(raw, meter.Power) : raw;
-                demand = wheelleg_clamp(power / wheel_power_ctrl.max_power_w, 0.0f, 1.25f);
-                drive_limit_mps = PowerCtrl_CruiseLimit(&wheel_power_ctrl, WHEEL_RADIUS_M);
+                Wheelleg_MotorTorqueMode(torque, action, position, velocity, jump_active);
+                Control_ApplyPowerLimit(torque, velocity, &last_meter_sequence, &demand, &drive_limit_mps);
                 /* Reject any non-finite torque before publishing to CAN TX. */
                 for (size_t i = 0; i < ACTION_DIM; ++i)
                 {
@@ -413,7 +199,7 @@ void Control_Task(void const *argument)
 
             /* Bound only initial Follow feedforward. Local damping stays active.
              * Start at the first valid action, not at the enable request. */
-            if (!valid || recovering || mode != Chassis_Follow)
+            if (!valid || mode != Chassis_Follow)
                 follow_start = false;
             else if (!handover.initialized)
             {
@@ -429,21 +215,7 @@ void Control_Task(void const *argument)
                 if (elapsed >= 100U)
                     follow_start = false;
             }
-            if (valid && recovering && waiting)
-            {
-                memset(torque, 0, sizeof torque);
-                handover.initialized = true;
-                handover.recovering = true;
-                handover.kd = 0.0f;
-                handover.blend = 0.0f;
-                memset(handover.torque, 0, sizeof handover.torque);
-            }
-            else
-            {
-                kd = HipHandover_Update(&handover, torque, velocity, valid, jump_active, recovering, dt);
-                if (valid && recovering)
-                    Recovery_LimitTorque(&handover, torque, velocity, motion.age);
-            }
+            kd = HipHandover_Update(&handover, torque, velocity, valid, jump_active);
         }
         taskENTER_CRITICAL();
         /* Revoke torques computed across a concurrent stop/model switch. */
@@ -453,7 +225,7 @@ void Control_Task(void const *argument)
             memset(torque, 0, sizeof torque);
         control_generation = generation;
         /* 按控制周期统计需求，避免 50 Hz 策略只看到瞬间的功率尖峰。 */
-        if (valid && !waiting && !recovering && !jump_active &&
+        if (valid && !jump_active &&
             isfinite(wheel_power_ctrl.est_power_raw_w) && wheel_power_ctrl.max_power_w > 0.0f)
         {
             wheel_power_ctrl.drive_limit_mps = drive_limit_mps;
@@ -475,6 +247,7 @@ void Control_Task(void const *argument)
         vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(CONTROL_PERIOD_MS));
     }
 }
+
 /* 读取最新关节位置/速度反馈，若返回 true 则 position[ACTION_DIM] 与 velocity[ACTION_DIM] 已更新且有效。 */
 bool Control_ReadJointFeedback(float position[ACTION_DIM], float velocity[ACTION_DIM])
 {
@@ -527,18 +300,239 @@ bool Control_ReadLatestTorque(float torque[ACTION_DIM], float *hip_kd)
     return valid;
 }
 
-static float Support_WrapPi(float angle)
+bool Control_ReadSupportForce(float wheel_force[2], uint8_t airborne[2])
 {
-    if (!isfinite(angle))
+    Control_SupportForce_Typedef snap;
+    taskENTER_CRITICAL();
+    snap = Control_SupportForce;
+    taskEXIT_CRITICAL();
+
+    if (wheel_force != NULL)
     {
-        return NAN;
+        wheel_force[0] = snap.normal_force[0];
+        wheel_force[1] = snap.normal_force[1];
     }
-    angle = fmodf(angle + PI, 2.0f * PI);
-    if (angle < 0.0f)
+    if (airborne != NULL)
     {
-        angle += 2.0f * PI;
+        airborne[0] = snap.airborne[0];
+        airborne[1] = snap.airborne[1];
     }
-    return angle - PI;
+    return (snap.valid[0] != 0U) && (snap.valid[1] != 0U);
+}
+
+// 读取跳跃阶段的轮端法向支持力、腿长、腿下垂高度、腿轴向速度、底盘离地高度与竖直加速度。
+bool Control_ReadJumpFeedback(Control_JumpFeedback_t *feedback)
+{
+    Control_SupportForce_Typedef snap;
+    taskENTER_CRITICAL();
+    snap = Control_SupportForce;
+    taskEXIT_CRITICAL();
+
+    const bool valid = (snap.valid[0] != 0U) && (snap.valid[1] != 0U);
+    if (feedback != NULL)
+    {
+        if (valid)
+        {
+            const float c0 = cosf(snap.swing_angle[0]);
+            const float c1 = cosf(snap.swing_angle[1]);
+            const float est_h = 0.5f * (snap.leg_length[0] * c0 + snap.leg_length[1] * c1) - 0.030f;
+            const float est_vz = 0.5f * (snap.leg_length_rate[0] * c0 + snap.leg_length_rate[1] * c1);
+
+            feedback->wheel_force[0] = snap.normal_force[0];
+            feedback->wheel_force[1] = snap.normal_force[1];
+            feedback->leg_length[0] = snap.leg_length[0];
+            feedback->leg_length[1] = snap.leg_length[1];
+            feedback->leg_downward[0] = snap.leg_downward[0];
+            feedback->leg_downward[1] = snap.leg_downward[1];
+            feedback->base_height_m = isfinite(est_h) ? est_h : 0.0f;
+            feedback->leg_vz_mps = isfinite(est_vz) ? est_vz : 0.0f;
+            feedback->body_accel_z = isfinite(snap.body_accel_z) ? snap.body_accel_z : 0.0f;
+        }
+        else
+        {
+            memset(feedback, 0, sizeof(*feedback));
+        }
+    }
+    return valid;
+}
+
+/* ===================== 内部函数定义 ===================== */
+
+/* 执行一拍脚本化自救并生成髋部力矩：软失败原地回到 SR_WAIT_STILL 等待失能重启，
+ * 硬故障或撤臂返回 false；返回 true 表示本拍脚本力矩有效。 */
+static bool Control_SelfRightCycle(bool armed, uint32_t generation, bool joint_fb_ok,
+                                   const float velocity[ACTION_DIM],
+                                   float torque[ACTION_DIM], HipHandover *handover)
+{
+    bool valid = true;
+    float ins_accel[3], ins_gravity[3], ins_gyro[3];
+    const bool ins_ok = INS_ReadValid(ins_gyro, ins_gravity, ins_accel);
+    float raw_pos[4], raw_vel[4];
+    bool all_hips_enabled = true;
+    taskENTER_CRITICAL();
+    for (unsigned i = 0; i < 4U; ++i)
+    {
+        raw_pos[i] = Hip_Motor[i].Data.Position;
+        raw_vel[i] = Hip_Motor[i].Data.Velocity;
+        if (Hip_Motor[i].Data.State != 1U)
+            all_hips_enabled = false;
+    }
+    taskEXIT_CRITICAL();
+
+    /* 按参考 Balance_Input.c 原公式构造模型关节角与角速度。
+     * 物理对应（按 CAN ID 核对）：DM[0]=0x02=Hip_Motor[0] 左小腿(alpha1)，
+     * DM[1]=0x01=Hip_Motor[1] 左大腿(alpha2)，DM[3]=0x03=Hip_Motor[3] 右小腿(alpha1)，
+     * DM[2]=0x04=Hip_Motor[2] 右大腿(alpha2)。 */
+    float ja[4], js[4];
+    ja[0] = raw_pos[0] + 2.28543f;
+    ja[1] = raw_pos[1] + PI + 0.43791f;
+    ja[2] = -(raw_pos[3] - 2.28543f);
+    ja[3] = -(raw_pos[2] - 0.43791f) + PI;
+    js[0] = raw_vel[0];
+    js[1] = raw_vel[1];
+    js[2] = -raw_vel[3];
+    js[3] = -raw_vel[2];
+
+    const uint32_t now_ms = HAL_GetTick();
+    const uint32_t elapsed_ms = now_ms - sr_last_step_ms;
+    const bool do_step = !sr_step_has_run || elapsed_ms >= 2U;
+    float torque_cmd[ACTION_DIM];
+    memcpy(torque_cmd, sr_hold_torque, sizeof torque_cmd);
+    SelfRightResult_e sr_result = SELF_RIGHT_RUN;
+
+    if (do_step)
+    {
+        const float sr_dt = sr_step_has_run ? (float)elapsed_ms * 0.001f
+                                            : (float)2U * 0.001f;
+        /* 与参考 500 Hz 相同节拍更新五连杆与 0.15 滤波 */
+        Support_SolveVirtualLeg(&sr_legs[0], ja[0], ja[1], js[0], js[1]);
+        Support_SolveVirtualLeg(&sr_legs[1], ja[2], ja[3], js[2], js[3]);
+
+        SelfRightInput in;
+        memset(&in, 0, sizeof in);
+        in.now_ms = now_ms;
+        in.dt_s = sr_dt;
+        memcpy(in.gyro, ins_gyro, sizeof in.gyro);
+        memcpy(in.accel, ins_accel, sizeof in.accel);
+        in.up_x = -ins_gravity[0];
+        in.up_z = -ins_gravity[2];
+        in.attitude_ok = ins_ok;
+        in.hard_fault = !ins_ok || !joint_fb_ok;
+        in.wheel_speed[0] = velocity[4] * WHEEL_RADIUS_M;
+        in.wheel_speed[1] = velocity[5] * WHEEL_RADIUS_M;
+
+        /* 与参考 46637e2 Chassis_Gas_Spring_Compensation 一致的拟合多项式（单位 N），
+         * 几何无效时给 NaN，交由 SelfRight_Step 下游的 isfinite 检查拦截。 */
+        static const struct
+        {
+            float min_length_m, constant_N, linear_N, quadratic_N;
+        } gas_spring_fit[2] = {
+            {0.170f, -147.9663f, -24.6034f, 11.8386f},
+            {0.173f, -157.9015f, -20.2749f, 12.7075f},
+        };
+        for (unsigned side = 0U; side < 2U; ++side)
+        {
+            const SupportVirtualLeg_t *leg = &sr_legs[side];
+            const float gas_theta = PI + leg->Alpha4_A_Passive - leg->Alpha2_A_Thigh;
+            in.leg[side].geo = *leg;
+            in.leg[side].gas_comp = NAN;
+            if (leg->valid && isfinite(leg->L0) && leg->L0 > 0.0f &&
+                isfinite(gas_theta) && fabsf(sinf(gas_theta)) >= 1.0e-5f)
+            {
+                const float gas_len = wheelleg_clamp(leg->L0, gas_spring_fit[side].min_length_m, 0.345f);
+                const float gas_x = (gas_len - 0.260f) * 10.0f;
+                in.leg[side].gas_comp = gas_spring_fit[side].constant_N +
+                                        gas_x * (gas_spring_fit[side].linear_N + gas_x * gas_spring_fit[side].quadratic_N);
+            }
+        }
+        in.feedback_ok = joint_fb_ok && all_hips_enabled && in.leg[0].geo.valid && in.leg[1].geo.valid;
+
+        sr_result = SelfRight_Step(&self_right, &in, torque_cmd);
+        if (sr_result == SELF_RIGHT_RUN)
+            memcpy(sr_hold_torque, torque_cmd, sizeof torque_cmd);
+        sr_last_step_ms = now_ms;
+        sr_step_has_run = true;
+    }
+    if (sr_result == SELF_RIGHT_RESTART)
+    {
+        /* 软失败在 Control 内重新走 WAIT_STILL；立即清掉旧保持力矩并交给 Comm 失能。 */
+        memset(&self_right, 0, sizeof self_right);
+        self_right.stage = SR_WAIT_STILL;
+        memset(sr_legs, 0, sizeof sr_legs);
+        memset(sr_hold_torque, 0, sizeof sr_hold_torque);
+        memset(torque_cmd, 0, sizeof torque_cmd);
+        sr_last_step_ms = 0U;
+        sr_step_has_run = false;
+        sr_result = SELF_RIGHT_RUN;
+    }
+    if (sr_result == SELF_RIGHT_RUN)
+        memcpy(torque, torque_cmd, sizeof(torque_cmd));
+    if (sr_result == SELF_RIGHT_FAULT)
+    {
+        taskENTER_CRITICAL();
+        self_right_run = false;
+        self_right_start_pending = false;
+        taskEXIT_CRITICAL();
+        self_right.stage = SR_OFF;
+        Policy_EmergencyStop();
+        valid = false;
+    }
+    else if (!armed || Policy_GetState() != POLICY_RUNNING || generation != Policy_GetGeneration())
+    {
+        taskENTER_CRITICAL();
+        self_right_run = false;
+        self_right_start_pending = false;
+        taskEXIT_CRITICAL();
+        self_right.stage = SR_OFF;
+        valid = false;
+    }
+    else
+    {
+        valid = true;
+        handover->initialized = true; /* 交 Normal 时不重复走 Follow 起步斜坡 */
+    }
+    return valid;
+}
+
+/* 双轮 RLS 功率观测与限功率（仅约束轮电机 torque[4..5]，不干预四髋力矩）。 */
+static void Control_ApplyPowerLimit(float torque[ACTION_DIM], const float velocity[ACTION_DIM],
+                                    uint32_t *last_meter_sequence, float *demand_out,
+                                    float *drive_limit_out)
+{
+    /* 双轮功率控制（仅约束轮电机 torque[4..5]，不干预髋关节 torque[0..3]）。 */
+    taskENTER_CRITICAL();
+    const float ref_limit_w = Referee_System_Info.robot_status.chassis_power_limit;
+    const float buf_energy_j = Referee_System_Info.power_heat_data.buffer_energy;
+    const SuperCap_Info_Typedef meter = SuperCap_Info;
+    taskEXIT_CRITICAL();
+
+    const bool meter_ok = meter.wheels_fresh &&
+                          HAL_GetTick() - meter.received_ms <= POWER_METER_MAX_AGE_MS && isfinite(meter.Power);
+    if (meter.sequence != *last_meter_sequence)
+    {
+        *last_meter_sequence = meter.sequence;
+        if (meter_ok)
+        {
+            /* 同一物理轴下电流和速度的符号一致，不需要策略坐标变换。 */
+            float tau[2], omega[2];
+            for (unsigned i = 0; i < 2; ++i)
+            {
+                tau[i] = meter.current_raw[i] * (M3508_OUTPUT_TORQUE_PER_AMP / C620_COMMANDS_PER_AMP);
+                omega[i] = meter.wheel_rpm[i] * RPM_TO_RAD;
+            }
+            PowerCtrl_Observe(&wheel_power_ctrl, tau, omega, meter.Power, POWER_METER_WHEELS_ONLY);
+        }
+    }
+    SuperCap_Info.Buffer_Energy = ref_limit_w > 0 ? buf_energy_j : 60.0f;
+    PowerCtrl_Limit(&wheel_power_ctrl, &torque[4], &velocity[4],
+                    ref_limit_w > 0 ? ref_limit_w : 60.0f,
+                    SuperCap_Info.Buffer_Energy);
+    /* 限幅前需求和新鲜的双轮电功率取较大值，掉线后只使用模型。
+     * 前端预算随 RLS 和缓冲能量变化，不向后端传递降额后的功率。 */
+    const float raw = wheel_power_ctrl.est_power_raw_w;
+    const float power = (meter_ok && POWER_METER_WHEELS_ONLY) ? fmaxf(raw, meter.Power) : raw;
+    *demand_out = wheelleg_clamp(power / wheel_power_ctrl.max_power_w, 0.0f, 1.25f);
+    *drive_limit_out = PowerCtrl_CruiseLimit(&wheel_power_ctrl, WHEEL_RADIUS_M);
 }
 
 /* 同轴五连杆正运动学与解析雅可比（L5 = 0，+x 向前，+y 向下；
@@ -763,7 +757,7 @@ static void Control_SupportForce_Update(void)
         const float ta = hip_torque_fb[ri]; /* 后髋（A 大腿）实测反馈力矩 [N·m] */
         const float length = leg->L0;
         const float length_rate = leg->L0_dot;
-        const float angle = Support_WrapPi(leg->Psi - 0.5f * PI + body_pitch);
+        const float angle = sr_wrap_pi(leg->Psi - 0.5f * PI + body_pitch);
         const float rate = leg->Psi_Dot + body_pitch_rate;
         const float compensation = leg_ok ? Support_GasSpringCompensation(leg) : NAN;
 
@@ -834,158 +828,9 @@ static void Control_SupportForce_Update(void)
     taskEXIT_CRITICAL();
 }
 
-bool Control_ReadSupportForce(float wheel_force[2], uint8_t airborne[2])
-{
-    Control_SupportForce_Typedef snap;
-    taskENTER_CRITICAL();
-    snap = Control_SupportForce;
-    taskEXIT_CRITICAL();
-
-    if (wheel_force != NULL)
-    {
-        wheel_force[0] = snap.normal_force[0];
-        wheel_force[1] = snap.normal_force[1];
-    }
-    if (airborne != NULL)
-    {
-        airborne[0] = snap.airborne[0];
-        airborne[1] = snap.airborne[1];
-    }
-    return (snap.valid[0] != 0U) && (snap.valid[1] != 0U);
-}
-
-bool Control_ReadRecoveryFeedback(float wheel_force[2], float *base_height_m)
-{
-    Control_SupportForce_Typedef snap;
-    taskENTER_CRITICAL();
-    snap = Control_SupportForce;
-    taskEXIT_CRITICAL();
-
-    const bool valid = (snap.valid[0] != 0U) && (snap.valid[1] != 0U);
-    if (wheel_force != NULL)
-    {
-        wheel_force[0] = valid ? snap.normal_force[0] : 0.0f;
-        wheel_force[1] = valid ? snap.normal_force[1] : 0.0f;
-    }
-    if (base_height_m != NULL)
-    {
-        /* robot_v2 几何：髋轴高于 base_link 原点 0.088 m，轮半径 0.058 m，
-         * 故 base_link 离地高度 z_base = L0 * cos(swing_angle) + 0.058 - 0.088 = L0 * cos(swing) - 0.030 m。 */
-        const float h_left = snap.leg_length[0] * cosf(snap.swing_angle[0]);
-        const float h_right = snap.leg_length[1] * cosf(snap.swing_angle[1]);
-        const float est = 0.5f * (h_left + h_right) - 0.030f;
-        *base_height_m = (valid && isfinite(est)) ? est : 0.0f;
-    }
-    return valid;
-}
-
-// 读取跳跃阶段的轮端法向支持力、腿长、腿下垂高度、腿轴向速度、底盘离地高度与竖直加速度。
-bool Control_ReadJumpFeedback(Control_JumpFeedback_t *feedback)
-{
-    Control_SupportForce_Typedef snap;
-    taskENTER_CRITICAL();
-    snap = Control_SupportForce;
-    taskEXIT_CRITICAL();
-
-    const bool valid = (snap.valid[0] != 0U) && (snap.valid[1] != 0U);
-    if (feedback != NULL)
-    {
-        if (valid)
-        {
-            const float c0 = cosf(snap.swing_angle[0]);
-            const float c1 = cosf(snap.swing_angle[1]);
-            const float est_h = 0.5f * (snap.leg_length[0] * c0 + snap.leg_length[1] * c1) - 0.030f;
-            const float est_vz = 0.5f * (snap.leg_length_rate[0] * c0 + snap.leg_length_rate[1] * c1);
-
-            feedback->wheel_force[0] = snap.normal_force[0];
-            feedback->wheel_force[1] = snap.normal_force[1];
-            feedback->leg_length[0] = snap.leg_length[0];
-            feedback->leg_length[1] = snap.leg_length[1];
-            feedback->leg_downward[0] = snap.leg_downward[0];
-            feedback->leg_downward[1] = snap.leg_downward[1];
-            feedback->base_height_m = isfinite(est_h) ? est_h : 0.0f;
-            feedback->leg_vz_mps = isfinite(est_vz) ? est_vz : 0.0f;
-            feedback->body_accel_z = isfinite(snap.body_accel_z) ? snap.body_accel_z : 0.0f;
-        }
-        else
-        {
-            memset(feedback, 0, sizeof(*feedback));
-        }
-    }
-    return valid;
-}
-
-/* ===================== 脚本化翻倒自救静态实现 ===================== */
-
-/* 左右共用镜像后的单侧含轮质心表（L0, a, b 单位 m），见参考文档 7.5 节。 */
-static const struct
-{
-    float length, a, b;
-} sr_leg_com[] = {
-    {0.150f, 0.052854f, 0.058461f},
-    {0.160f, 0.058941f, 0.058237f},
-    {0.180f, 0.070713f, 0.057560f},
-    {0.200f, 0.082089f, 0.056625f},
-    {0.220f, 0.093184f, 0.055461f},
-    {0.240f, 0.104074f, 0.054078f},
-    {0.260f, 0.114811f, 0.052473f},
-    {0.280f, 0.125433f, 0.050635f},
-    {0.300f, 0.135967f, 0.048543f},
-    {0.320f, 0.146433f, 0.046168f},
-    {0.340f, 0.156846f, 0.043467f},
-    {0.350f, 0.162037f, 0.041977f},
-    {0.360f, 0.167219f, 0.040381f},
-    {0.380f, 0.177560f, 0.036817f},
-    {0.400f, 0.187879f, 0.032630f},
-};
-
 static float sr_wrap_pi(float angle)
 {
     return atan2f(sinf(angle), cosf(angle));
-}
-
-static void SelfRight_StartReset(SelfRightState *s)
-{
-    memset(s, 0, sizeof(*s));
-    s->stage = SR_WAIT_STILL;
-}
-
-/* 与参考 46637e2 Chassis_Gas_Spring_Compensation 完全一致（实车数据拟合多项式，单位 N）。 */
-static float sr_gas_spring_comp(unsigned side, const SupportVirtualLeg_t *leg)
-{
-    static const struct
-    {
-        float min_length_m, constant_N, linear_N, quadratic_N;
-    } gas_spring_fit[2] = {
-        {0.170f, -147.9663f, -24.6034f, 11.8386f},
-        {0.173f, -157.9015f, -20.2749f, 12.7075f},
-    };
-    if (side >= 2U)
-        return NAN;
-    const float theta = PI + leg->Alpha4_A_Passive - leg->Alpha2_A_Thigh;
-    if (!leg->valid || !isfinite(leg->L0) || leg->L0 <= 0.0f ||
-        !isfinite(theta) || fabsf(sinf(theta)) < 1.0e-5f)
-        return NAN;
-    const float length = wheelleg_clamp(leg->L0, gas_spring_fit[side].min_length_m, 0.345f);
-    const float x = (length - 0.260f) * 10.0f;
-    return gas_spring_fit[side].constant_N + x * (gas_spring_fit[side].linear_N + x * gas_spring_fit[side].quadratic_N);
-}
-
-static float sr_swing_gravity(const SelfRightLegInput *leg, float up_x, float up_z)
-{
-    const float weight_N = 2.067112f * 9.81f;
-    const unsigned last = sizeof(sr_leg_com) / sizeof(sr_leg_com[0]) - 1U;
-    const float length = wheelleg_clamp(leg->length, sr_leg_com[0].length, sr_leg_com[last].length);
-    unsigned i = 0U;
-    while (i + 1U < last && length > sr_leg_com[i + 1U].length)
-        ++i;
-
-    const float ratio = (length - sr_leg_com[i].length) / (sr_leg_com[i + 1U].length - sr_leg_com[i].length);
-    const float a = sr_leg_com[i].a + ratio * (sr_leg_com[i + 1U].a - sr_leg_com[i].a);
-    const float b = sr_leg_com[i].b + ratio * (sr_leg_com[i + 1U].b - sr_leg_com[i].b);
-    const float sn = sinf(leg->psi);
-    const float cs = cosf(leg->psi);
-    return weight_N * (up_x * (-a * sn - b * cs) + up_z * (-a * cs + b * sn));
 }
 
 static void sr_enter(SelfRightState *s, SelfRightStage_e stage, uint32_t now_ms)
@@ -1025,25 +870,25 @@ static void sr_position_legs(SelfRightState *s, const SelfRightInput *in)
     const uint32_t now = in->now_ms;
     const bool sync = s->stage == SR_SYNC;
     const float errors[2] = {
-        sr_wrap_pi(s->sync_psi - in->leg[0].psi),
-        sr_wrap_pi(s->sync_psi - in->leg[1].psi)};
+        sr_wrap_pi(s->sync_psi - in->leg[0].geo.Psi),
+        sr_wrap_pi(s->sync_psi - in->leg[1].geo.Psi)};
     const uint8_t aligned = sync && fabsf(errors[0] - errors[1]) <= 0.02f && fabsf(errors[0]) <= 0.08f && fabsf(errors[1]) <= 0.08f;
     float sync_tol = aligned ? 0.08f : 0.06f;
-    s->sync_stall_settling = sync && (s->sync_stall_settling || now - s->last_motion_ms[0] >= 1200U || now - s->last_motion_ms[1] >= 1200U) && fabsf(errors[0] - errors[1]) <= 0.04f && fabsf(errors[0]) <= 0.10f && fabsf(errors[1]) <= 0.10f && fabsf(in->leg[0].psi_dot) <= 0.08f && fabsf(in->leg[1].psi_dot) <= 0.08f && fabsf(in->leg[0].length - 0.32f) <= 0.025f && fabsf(in->leg[1].length - 0.32f) <= 0.025f;
+    s->sync_stall_settling = sync && (s->sync_stall_settling || now - s->last_motion_ms[0] >= 1200U || now - s->last_motion_ms[1] >= 1200U) && fabsf(errors[0] - errors[1]) <= 0.04f && fabsf(errors[0]) <= 0.10f && fabsf(errors[1]) <= 0.10f && fabsf(in->leg[0].geo.Psi_Dot) <= 0.08f && fabsf(in->leg[1].geo.Psi_Dot) <= 0.08f && fabsf(in->leg[0].geo.L0 - 0.32f) <= 0.025f && fabsf(in->leg[1].geo.L0 - 0.32f) <= 0.025f;
     if (s->sync_stall_settling)
         sync_tol = 0.10f;
     uint8_t settled = 1U;
     for (unsigned i = 0; i < 2; ++i)
     {
-        const SelfRightLegInput *leg = &in->leg[i];
+        const SupportVirtualLeg_t *leg = &in->leg[i].geo;
         const float error = errors[i];
-        const float angle = fabsf(leg->psi);
+        const float angle = fabsf(leg->Psi);
         const uint8_t reached = sync ? fabsf(error) <= sync_tol
                                      : (angle > 2.8f && angle < 3.1415926f);
         if (reached)
         {
             if (!s->holding[i])
-                s->hold_psi[i] = sync ? s->sync_psi : leg->psi;
+                s->hold_psi[i] = sync ? s->sync_psi : leg->Psi;
             s->rate_ref[i] = 0.0f;
         }
         else if (sync)
@@ -1054,7 +899,7 @@ static void sr_position_legs(SelfRightState *s, const SelfRightInput *in)
         }
         else
         {
-            const float remaining = leg->psi + 2.8f;
+            const float remaining = leg->Psi + 2.8f;
             s->rate_ref[i] = angle <= 2.8f
                                  ? fmaxf(-3.1415926f, -0.5f - 2.0f * remaining)
                                  : -3.1415926f;
@@ -1062,11 +907,11 @@ static void sr_position_legs(SelfRightState *s, const SelfRightInput *in)
         if (s->holding[i] != reached)
         {
             s->error_derivative[i] = 0.0f;
-            s->previous_error[i] = s->planned_rate[i] - leg->psi_dot;
+            s->previous_error[i] = s->planned_rate[i] - leg->Psi_Dot;
         }
         s->holding[i] = reached;
-        if (!reached || fabsf(leg->psi_dot) > 0.08f ||
-            (sync && fabsf(leg->length - 0.32f) > 0.025f))
+        if (!reached || fabsf(leg->Psi_Dot) > 0.08f ||
+            (sync && fabsf(leg->L0 - 0.32f) > 0.025f))
             settled = 0U;
     }
     if (!settled)
@@ -1085,23 +930,22 @@ static void sr_position_legs(SelfRightState *s, const SelfRightInput *in)
     }
 }
 
-static void sr_plan_rate(SelfRightState *s, unsigned side, float dt)
-{
-    if (dt <= 0.0f)
-        return;
-    const float delta = s->rate_ref[side] - s->planned_rate[side];
-    const float da = 50.0f * dt;
-    const float need = fabsf(delta) / dt;
-    const float n = floorf(0.5f + sqrtf(0.25f + 2.0f * need / da));
-    const float limit = fminf(5.0f, need / n + 0.5f * (n - 1.0f) * da);
-    const float previous = s->planned_accel[side];
-    s->planned_accel[side] = wheelleg_clamp(copysignf(limit, delta), previous - da, previous + da);
-    s->planned_rate[side] += s->planned_accel[side] * dt;
-}
-
 static float sr_rate_torque(SelfRightState *s, unsigned side, float dt, float psi, float psi_dot)
 {
-    sr_plan_rate(s, side, fminf(dt, 0.002f));
+    /* 目标角速度梯形规划（限制加速度与加加速度），规划 dt 上限 2 ms。 */
+    const float dt_plan = fminf(dt, 0.002f);
+    if (dt_plan > 0.0f)
+    {
+        const float delta = s->rate_ref[side] - s->planned_rate[side];
+        const float da = 50.0f * dt_plan;
+        const float need = fabsf(delta) / dt_plan;
+        const float n = floorf(0.5f + sqrtf(0.25f + 2.0f * need / da));
+        const float limit = fminf(5.0f, need / n + 0.5f * (n - 1.0f) * da);
+        const float prev_accel = s->planned_accel[side];
+        s->planned_accel[side] = wheelleg_clamp(copysignf(limit, delta), prev_accel - da, prev_accel + da);
+        s->planned_rate[side] += s->planned_accel[side] * dt_plan;
+    }
+
     const float error = s->planned_rate[side] - psi_dot;
     if (s->derivative_valid && dt > 0.0f)
     {
@@ -1120,11 +964,20 @@ static float sr_rate_torque(SelfRightState *s, unsigned side, float dt, float ps
     return torque;
 }
 
-static bool SelfRight_Step(SelfRightState *s, const SelfRightInput *in, float torque[ACTION_DIM])
+static SelfRightResult_e SelfRight_Step(SelfRightState *s, const SelfRightInput *in, float torque[ACTION_DIM])
 {
     memset(torque, 0, ACTION_DIM * sizeof(float));
     if (s->stage == SR_OFF)
-        return true;
+        return SELF_RIGHT_RUN;
+    if (in->hard_fault)
+        return SELF_RIGHT_FAULT;
+    if (!s->started_ms_valid)
+    {
+        s->started_ms = in->now_ms;
+        s->started_ms_valid = true;
+    }
+    if ((uint32_t)(in->now_ms - s->started_ms) >= 35000U)
+        return SELF_RIGHT_RESTART;
 
     const uint32_t now = in->now_ms;
     const float dt = in->dt_s;
@@ -1136,20 +989,20 @@ static bool SelfRight_Step(SelfRightState *s, const SelfRightInput *in, float to
      * 失能时髋反馈可能中断（feedback_ok=false）：与参考一致跳过腿速项，只查机身角速度与轮速。 */
     if (s->stage == SR_WAIT_STILL)
     {
-        const float swing_rate_l = in->leg[0].psi_dot + in->gyro[1];
-        const float swing_rate_r = in->leg[1].psi_dot + in->gyro[1];
+        const float swing_rate_l = in->leg[0].geo.Psi_Dot + in->gyro[1];
+        const float swing_rate_r = in->leg[1].geo.Psi_Dot + in->gyro[1];
         const bool base_stable = isfinite(raw_sq) && isfinite(in->gyro[0]) && isfinite(in->gyro[1]) &&
                                  isfinite(in->gyro[2]) && isfinite(in->wheel_speed[0]) && isfinite(in->wheel_speed[1]) &&
-                                 fabsf(in->gyro[0]) <= 0.2f && fabsf(in->gyro[1]) <= 0.2f && fabsf(in->gyro[2]) <= 0.2f && fabsf(in->wheel_speed[0]) <= 0.3f && fabsf(in->wheel_speed[1]) <= 0.3f;
-        const bool leg_rate_ok = !in->feedback_ok || (in->leg[0].valid && in->leg[1].valid &&
-                                                      fabsf(swing_rate_l) <= 0.2f &&
+                                 fabsf(in->gyro[0]) <= 0.2f && fabsf(in->gyro[1]) <= 0.2f && fabsf(in->gyro[2]) <= 0.2f &&
+                                 fabsf(in->wheel_speed[0]) <= 0.3f && fabsf(in->wheel_speed[1]) <= 0.3f;
+        const bool leg_rate_ok = !in->feedback_ok || (fabsf(swing_rate_l) <= 0.2f &&
                                                       fabsf(swing_rate_r) <= 0.2f);
         const bool stable = base_stable && leg_rate_ok;
         s->prev_swing_torque[0] = s->prev_swing_torque[1] = 0.0f;
         if (!stable)
         {
             s->still_tracking = false;
-            return true;
+            return SELF_RIGHT_RUN;
         }
         if (!s->still_tracking)
         {
@@ -1157,24 +1010,24 @@ static bool SelfRight_Step(SelfRightState *s, const SelfRightInput *in, float to
             s->still_tracking = true;
         }
         if ((uint32_t)(now - s->still_since_ms) < 500U)
-            return true;
+            return SELF_RIGHT_RUN;
         s->still_tracking = false;
         s->stage = SR_CONFIRM;
         s->confirm_begin_ms = now;
         s->confirm_tracking = false;
-        return true;
+        return SELF_RIGHT_RUN;
     }
 
-    /* 参考 ready_update：关节反馈连续确认 200 ms，500 ms 未完成则判超时锁存。 */
+    /* 关节反馈连续确认 200 ms；500 ms 未完成由上层按软失败自动重启。 */
     if (s->stage == SR_CONFIRM)
     {
         s->prev_swing_torque[0] = s->prev_swing_torque[1] = 0.0f;
         if (now - s->confirm_begin_ms >= 500U)
-            return false;
+            return SELF_RIGHT_RESTART;
         if (!in->feedback_ok)
         {
             s->confirm_tracking = false;
-            return true;
+            return SELF_RIGHT_RUN;
         }
         if (!s->confirm_tracking)
         {
@@ -1182,13 +1035,13 @@ static bool SelfRight_Step(SelfRightState *s, const SelfRightInput *in, float to
             s->confirm_tracking = true;
         }
         if (now - s->confirm_since_ms < 200U)
-            return true;
+            return SELF_RIGHT_RUN;
         s->stage = SR_IDLE;
     }
 
-    /* 参考 input_valid 故障规则：确认完成后反馈或五连杆/姿态失效立即退出。 */
-    if (!in->feedback_ok || !in->leg[0].valid || !in->leg[1].valid || !in->attitude_ok)
-        return false;
+    /* 确认完成后反馈、五连杆或姿态异常属于硬故障，不自动重启。 */
+    if (!in->feedback_ok)
+        return SELF_RIGHT_FAULT;
 
     float *acc = s->accel;
     if (s->stage == SR_IDLE || s->stage == SR_WAIT_GRAVITY)
@@ -1200,14 +1053,8 @@ static bool SelfRight_Step(SelfRightState *s, const SelfRightInput *in, float to
             acc[i] += alpha * (raw[i] - acc[i]);
     }
     const float magnitude = sqrtf(acc[0] * acc[0] + acc[1] * acc[1] + acc[2] * acc[2]);
-    if (s->stage == SR_IDLE)
-    {
-        s->started_ms = now;
-        s->started_ms_valid = true;
-    }
-    if (!isfinite(raw_sq) || !isfinite(magnitude) || !s->started_ms_valid ||
-        now - s->started_ms >= 35000U)
-        return false;
+    if (!isfinite(raw_sq) || !isfinite(magnitude))
+        return SELF_RIGHT_FAULT;
 
     const bool low_force = raw_sq < 4.0f * 4.0f;
     bool retry_unload = false;
@@ -1250,7 +1097,7 @@ static bool SelfRight_Step(SelfRightState *s, const SelfRightInput *in, float to
         sr_position_legs(s, in);
     if (!retry_unload && s->stage == SR_TURN_OVER)
     {
-        const float lead = s->direction * sr_wrap_pi(in->leg[0].psi - in->leg[1].psi);
+        const float lead = s->direction * sr_wrap_pi(in->leg[0].geo.Psi - in->leg[1].geo.Psi);
         for (unsigned i = 0; i < 2; ++i)
         {
             const float offset = i == 0U ? lead : -lead;
@@ -1264,13 +1111,13 @@ static bool SelfRight_Step(SelfRightState *s, const SelfRightInput *in, float to
         for (unsigned i = 0; i < 2; ++i)
         {
             const float ref = s->rate_ref[i];
-            const float rate = in->leg[i].psi_dot;
+            const float rate = in->leg[i].geo.Psi_Dot;
             if (ref == 0.0f || rate * copysignf(1.0f, ref) >= 0.08f)
                 s->last_motion_ms[i] = now;
             else if (now - s->last_motion_ms[i] >= 1200U)
             {
                 if (s->retry_count >= 2U)
-                    return false;
+                    return SELF_RIGHT_RESTART;
                 ++s->retry_count;
                 s->retry_since_ms = now;
                 sr_enter(s, SR_RETRY, now);
@@ -1288,9 +1135,9 @@ static bool SelfRight_Step(SelfRightState *s, const SelfRightInput *in, float to
     {
         for (unsigned side = 0; side < 2; ++side)
         {
-            s->leg_target[side] = in->leg[side].length;
+            s->leg_target[side] = in->leg[side].geo.L0;
             if (s->stage == SR_SWING)
-                s->leg_target[side] = wheelleg_clamp(in->leg[side].length,
+                s->leg_target[side] = wheelleg_clamp(in->leg[side].geo.L0,
                                                      0.15f, 0.40f);
         }
         s->leg_ref_initialized = 1U;
@@ -1307,7 +1154,7 @@ static bool SelfRight_Step(SelfRightState *s, const SelfRightInput *in, float to
     /* 模型力计算（对应参考 Chassis_Ready_Control）。 */
     float F[2];
     for (unsigned i = 0; i < 2; ++i)
-        F[i] = 2400.0f * (s->leg_target[i] - in->leg[i].length) - 100.0f * in->leg[i].length_rate;
+        F[i] = 2400.0f * (s->leg_target[i] - in->leg[i].geo.L0) - 100.0f * in->leg[i].geo.L0_dot;
 
     const float up_x = in->attitude_ok ? in->up_x : 0.0f;
     const float up_z = in->attitude_ok ? in->up_z : 0.0f;
@@ -1325,8 +1172,13 @@ static bool SelfRight_Step(SelfRightState *s, const SelfRightInput *in, float to
             s->prev_swing_torque[leg] = tq;
             continue;
         }
-        float tq = sr_swing_gravity(&in->leg[leg], up_x, up_z);
-        tq += sr_rate_torque(s, leg, dt, in->leg[leg].psi, in->leg[leg].psi_dot);
+        /* 定长重力前馈（固定取 L0 = 0.32 m 档质心参数）叠加摆角速率环力矩 */
+        const float psi_sn = sinf(in->leg[leg].geo.Psi);
+        const float psi_cs = cosf(in->leg[leg].geo.Psi);
+        float tq = (2.067112f * 9.81f) *
+                   (up_x * (-0.146433f * psi_sn - 0.046168f * psi_cs) +
+                    up_z * (-0.146433f * psi_cs + 0.046168f * psi_sn));
+        tq += sr_rate_torque(s, leg, dt, in->leg[leg].geo.Psi, in->leg[leg].geo.Psi_Dot);
 
         if (isfinite(tq))
         {
@@ -1351,20 +1203,20 @@ static bool SelfRight_Step(SelfRightState *s, const SelfRightInput *in, float to
         swing_torque[side] = wheelleg_clamp(swing_torque[side],
                                             -60.0f, 60.0f);
         if (!isfinite(F[side]) || !isfinite(swing_torque[side]))
-            return false;
+            return SELF_RIGHT_FAULT;
     }
 
     /* 策略关节序 [0]=L_f(col0 左), [1]=L_r(col1 左), [2]=R_r(col1 右), [3]=R_f(col0 右)。
      * J 的列与 position[i] 只差常数零偏，故 J^T 力矩直接写入对应策略关节通道。 */
-    const float t0 = in->leg[0].j[0][0] * F[0] + in->leg[0].j[1][0] * swing_torque[0];
-    const float t1 = in->leg[0].j[0][1] * F[0] + in->leg[0].j[1][1] * swing_torque[0];
-    const float t2 = in->leg[1].j[0][1] * F[1] + in->leg[1].j[1][1] * swing_torque[1];
-    const float t3 = in->leg[1].j[0][0] * F[1] + in->leg[1].j[1][0] * swing_torque[1];
+    const float t0 = in->leg[0].geo.J[0][0] * F[0] + in->leg[0].geo.J[1][0] * swing_torque[0];
+    const float t1 = in->leg[0].geo.J[0][1] * F[0] + in->leg[0].geo.J[1][1] * swing_torque[0];
+    const float t2 = in->leg[1].geo.J[0][1] * F[1] + in->leg[1].geo.J[1][1] * swing_torque[1];
+    const float t3 = in->leg[1].geo.J[0][0] * F[1] + in->leg[1].geo.J[1][0] * swing_torque[1];
     if (!isfinite(t0) || !isfinite(t1) || !isfinite(t2) || !isfinite(t3))
-        return false;
+        return SELF_RIGHT_FAULT;
     torque[0] = wheelleg_clamp(t0, -40.0f, 40.0f);
     torque[1] = wheelleg_clamp(t1, -40.0f, 40.0f);
     torque[2] = wheelleg_clamp(t2, -40.0f, 40.0f);
     torque[3] = wheelleg_clamp(t3, -40.0f, 40.0f);
-    return true;
+    return SELF_RIGHT_RUN;
 }

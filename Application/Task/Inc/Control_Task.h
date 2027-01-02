@@ -23,9 +23,6 @@
 #include "Config.h"
 #include "Task_Config.h"
 
-/* Signed C620 current commands, left wheel then right wheel. */
-extern int16_t Control_C620Current[2];
-
 /* Hardware-to-MuJoCo (+Y left axis, URDF q=0) sign and hip zero-offset tables
  * in policy joint order: [0]=L_f, [1]=L_r, [2]=R_r, [3]=R_f, [4]=L_w, [5]=R_w. */
 extern const float Control_MotorSign[ACTION_DIM];
@@ -71,7 +68,7 @@ typedef struct
     float wheel_rpm[2];
     bool wheels_fresh;
     int16_t power_limit;
-} SupperCap_Info_Typedef;
+} SuperCap_Info_Typedef;
 
 typedef struct
 {
@@ -100,7 +97,7 @@ typedef struct
  * 按 robot_v2 五连杆参数与实时 DM8009 反馈力矩计算，[0]=左轮、[1]=右轮）。 */
 typedef struct
 {
-    float normal_force[2];    /* 轮端竖直法向支持力估计 [N]，向上为正（可直接传给 recovery_tail） */
+    float normal_force[2];    /* 轮端竖直法向支持力估计 [N]，向上为正 */
     float leg_length[2];      /* 五连杆正运动学解算的虚拟腿长 L0 [m] */
     float leg_downward[2];    /* 机体系下虚拟腿竖直向下分量 L0*sin(Psi) [m]（跳跃全伸展判定用） */
     float leg_length_rate[2]; /* 滤波后虚拟腿伸缩速度 L0_dot [m/s]，伸长为正 */
@@ -128,7 +125,7 @@ typedef struct
 } Control_JumpFeedback_t;
 
 extern Control_SupportForce_Typedef Control_SupportForce;
-extern volatile SupperCap_Info_Typedef SupperCap_Info;
+extern volatile SuperCap_Info_Typedef SuperCap_Info;
 
 /* 同一个控制周期发布的负载比例和策略目标速度上限。 */
 void Control_ReadDrivePlan(float *load, float *limit_mps, float *cut_loss);
@@ -137,104 +134,38 @@ bool Control_ReadJointFeedback(float position[ACTION_DIM], float velocity[ACTION
 bool Control_ReadLatestTorque(float torque[ACTION_DIM], float *hip_kd);
 /* 原子读取双轮法向支持力估计 [N] 与离地标志；双侧均有效时返回 true（airborne 可传 NULL）。 */
 bool Control_ReadSupportForce(float wheel_force[2], uint8_t airborne[2]);
-/* 原子读取恢复模式所需的双轮法向支持力 [N] 与估计机体质心高度 [m]；双侧均有效时返回 true。 */
-bool Control_ReadRecoveryFeedback(float wheel_force[2], float *base_height_m);
 /* 原子读取跳跃状态机所需的支持力、虚拟腿几何与竖直加速度；双侧均有效时返回 true。 */
 bool Control_ReadJumpFeedback(Control_JumpFeedback_t *feedback);
 
-/* Integrate path length at the motor rate. A discontinuity is a fault, never
- * a new 2*pi position error. Comm_Task re-arms only after returning to OFF. */
 typedef struct
 {
-    float rotation, age, elapsed, last_q[4], travel[4];
-    bool started, stopped;
-} RecoveryMotion;
-
-static inline bool RecoveryMotion_Update(RecoveryMotion *s, const float q[6],
-                                         const float v[6], const float gyro[3], float dt)
-{
-    const float rate = sqrtf(gyro[0] * gyro[0] + gyro[1] * gyro[1] + gyro[2] * gyro[2]);
-    s->rotation += rate * dt;
-    s->age += dt;
-    s->elapsed += dt;
-    if (!isfinite(s->rotation) || s->rotation + rate * CONTROL_PERIOD_S >= 1.8f * PI ||
-        s->elapsed >= RECOVER_TIMEOUT_S)
-        s->stopped = true;
-    for (int i = 0; i < 4; ++i)
-    {
-        const float delta = s->started ? fabsf(q[i] - s->last_q[i]) : 0;
-        s->last_q[i] = q[i];
-        s->travel[i] += delta;
-        if (!isfinite(q[i]) || !isfinite(v[i]) || delta > PI ||
-            s->travel[i] >= 2 * PI || fabsf(v[i]) >= RECOVER_SPEED_RAD_S)
-            s->stopped = true;
-    }
-    s->started = true;
-    return !s->stopped;
-}
-
-typedef struct
-{
-    float torque[4], kd, blend;
-    bool initialized, recovering;
+    float kd;
+    bool initialized;
 } HipHandover;
 
+/* Normal 与 Jump 共用的本地 MIT 阻尼选择与无载转速力矩保护。 */
 static inline float HipHandover_Update(HipHandover *s, float tau[6], const float v[6],
-                                       bool valid, bool jump, bool recover, float dt)
+                                       bool valid, bool jump)
 {
     if (!valid)
     {
         *s = (HipHandover){0};
         memset(tau, 0, 6 * sizeof(float));
-        return 0;
+        return 0.0f;
     }
-    const float desired = (jump || recover) ? HIP_MIT_JUMP_LOCAL_KD : HIP_MIT_LOCAL_KD;
-    if (s->initialized && s->recovering != recover)
-        s->blend = HIP_RECOVER_BLEND_S;
-    if (!s->initialized)
-        s->kd = desired;
+    s->kd = jump ? HIP_MIT_JUMP_LOCAL_KD : HIP_MIT_LOCAL_KD;
     s->initialized = true;
-    s->recovering = recover;
-    const float step = fabsf(HIP_MIT_LOCAL_KD - HIP_MIT_JUMP_LOCAL_KD) * dt / HIP_RECOVER_BLEND_S;
-    s->kd = s->blend > 0 ? s->kd + fminf(step, fmaxf(-step, desired - s->kd)) : desired;
     for (int i = 0; i < 4; ++i)
     {
-        if (s->blend > 0)
-        {
-            const float slew = HIP_RECOVER_SLEW_NM_S * dt;
-            tau[i] = s->torque[i] + fminf(slew, fmaxf(-slew, tau[i] - s->torque[i]));
-        }
-        if (fabsf(v[i]) >= HIP_NO_LOAD_SPEED_RAD_S && tau[i] * v[i] > 0)
-            tau[i] = 0;
-        s->torque[i] = tau[i];
+        if (fabsf(v[i]) >= HIP_NO_LOAD_SPEED_RAD_S && tau[i] * v[i] > 0.0f)
+            tau[i] = 0.0f;
     }
-    s->blend = fmaxf(0, s->blend - dt);
     return s->kd;
 }
 
-static inline void Recovery_LimitTorque(HipHandover *s, float tau[6], const float v[6], float age)
-{
-    const float ramp = fminf(1, age / RECOVER_RAMP_S);
-    const float cap = RECOVER_HIP_TORQUE;
-    for (int i = 0; i < 4; ++i)
-    {
-        const float hi = RECOVER_SPEED_GAIN * (RECOVER_BRAKE_RAD_S - v[i]);
-        const float lo = -RECOVER_SPEED_GAIN * (RECOVER_BRAKE_RAD_S + v[i]);
-        /* Waiting: viscous damping only. Account for the KD already sent over CAN. */
-        const float brake = -fmaxf(0, RECOVER_SPEED_GAIN - s->kd) * v[i];
-        const float request = ramp * fmaxf(lo, fminf(hi, tau[i])) + (1 - ramp) * brake;
-        /* Bound both feedforward and the estimate including local MIT damping. */
-        const float damping = s->kd * v[i];
-        tau[i] = fmaxf(-cap + fmaxf(0, damping), fminf(cap + fminf(0, damping), request));
-        s->torque[i] = tau[i];
-    }
-    tau[4] *= ramp;
-    tau[5] *= ramp;
-}
-
-/* Scripted pre-retract self-righting (VMC state machine lives in Control_Task.c).
- * Triggered solely by Detect_IsFallen() from Policy_Task; SR_HANDOFF hands over to
- * the Normal policy in place of reference READY_RETRACT. */
+/* ===================== 脚本化翻倒自救 ===================== */
+/* VMC 状态机实现在 Control_Task.c；由 Policy_Task 的 Detect_IsFallen() 自动触发，
+ * SWING 完成后直接交回 Normal 策略（替代参考工程的 READY_RETRACT）。 */
 typedef enum
 {
     SR_OFF = 0,
@@ -248,6 +179,69 @@ typedef enum
     SR_RETRY,
     SR_HANDOFF
 } SelfRightStage_e;
+
+typedef struct
+{
+    SupportVirtualLeg_t geo; /* 五连杆解算结果（Psi/Psi_Dot/L0/L0_dot/J/valid） */
+    float gas_comp;          /* 气弹簧拟合轴向补偿力 [N] */
+} SelfRightLegInput;
+
+typedef struct
+{
+    uint32_t now_ms;
+    float dt_s;
+    bool feedback_ok;          /* 六电机反馈新鲜无故障且双腿五连杆解算有效 */
+    float accel[3];            /* INS_Info.Accel 比力 [m/s^2]，静止正立沿 +z */
+    float up_x, up_z;          /* 世界向上方向在机体系 x/z 分量（= -INS_Info.Gravity[0]/[2]） */
+    bool attitude_ok;
+    bool hard_fault;           /* IMU 或电机反馈硬故障：禁止自动重启自救 */
+    float gyro[3];             /* INS_Info.Gyro [rad/s]，FLU */
+    float wheel_speed[2];      /* 左右轮线速度 [m/s]（仅取绝对值） */
+    SelfRightLegInput leg[2];  /* [0]=左腿（alpha1=position[0], alpha2=position[1]），[1]=右腿（position[3]/[2]） */
+} SelfRightInput;
+
+typedef struct
+{
+    SelfRightStage_e stage;
+    float accel[3];
+    uint32_t started_ms;
+    bool started_ms_valid;
+    uint32_t still_since_ms;
+    bool still_tracking;
+    uint32_t confirm_begin_ms;
+    uint32_t confirm_since_ms;
+    bool confirm_tracking;
+
+    float direction;
+    float sync_psi;
+    float rate_ref[2];
+    float planned_rate[2];
+    float planned_accel[2];
+    uint8_t holding[2];
+    float hold_psi[2];
+    uint8_t settling;
+    uint32_t settled_since_ms;
+    uint8_t refall_tracking;
+    uint32_t refall_since_ms;
+    uint8_t sync_stall_settling;
+    uint8_t derivative_valid;
+    float error_derivative[2];
+    float previous_error[2];
+    uint32_t last_motion_ms[2];
+    uint8_t retry_count;
+    uint32_t retry_since_ms;
+
+    float leg_target[2];
+    uint8_t leg_ref_initialized;
+    float prev_swing_torque[2];
+} SelfRightState;
+
+typedef enum
+{
+    SELF_RIGHT_FAULT = 0,
+    SELF_RIGHT_RUN = 1,
+    SELF_RIGHT_RESTART = 2
+} SelfRightResult_e;
 
 void Control_SelfRightRequest(void);
 void Control_SelfRightStop(void);

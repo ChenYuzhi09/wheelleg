@@ -72,5 +72,7 @@ extern INS_CalibInfo_Typedef INS_Calib;
 
 /* Externs---------------------------------------------------------*/
 extern INS_Info_Typedef INS_Info;
+/* Atomically copy IMU vectors; false when age exceeds 10 ms or values/norm are invalid. */
+bool INS_ReadValid(float gyro[3], float gravity[3], float accel[3]);
 
 #endif //INS_TASK_H

@@ -20,6 +20,13 @@ typedef enum
     COMM_MOTORS_ACTIVE
 } Comm_MotorState;
 
+typedef enum
+{
+    SR_HIP_NORMAL = 0,   /* 正常向髋电机发 MIT 力矩 */
+    SR_HIP_DISABLED = 1, /* 自救待静止：髋电机失能中 */
+    SR_HIP_ENABLING = 2  /* 离开待静止：重新使能确认中 */
+} SrHipState;
+
 typedef struct
 {
     Chassis_Mode_e Chassis_Mode;
@@ -37,12 +44,11 @@ typedef struct
     uint32_t Last_Start_Wheel_Rx;
 } Comm_Info_Typedef;
 
+/* 跨模块共享的底盘模式与状态信息，由 Comm_Task 写入，其它模块/调试器只读。 */
 extern Comm_Info_Typedef Comm_Info;
 
 /* Read the armed status and active mode together. Mode may be NULL. */
 bool Comm_ReadPolicyState(Chassis_Mode_e *mode);
-bool Comm_IsPolicyArmed(void);
 bool Comm_CanResetPolicy(void);
-Chassis_Mode_e Comm_GetActiveMode(void);
 
 #endif

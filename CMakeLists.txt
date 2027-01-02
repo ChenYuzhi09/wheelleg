@@ -102,6 +102,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
 # Add include paths
 target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
     Application/Policy
+    onnx
     Application/Task/Inc
     Bsp/Inc
     Components/Device/Inc
